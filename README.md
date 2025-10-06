@@ -3,7 +3,7 @@
 <h3 align="center"><a href="https://arxiv.org/abs/2510.02425" style="color: #E34F26;">Paper</a>&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp
 <a href="https://www.sophielwang.com/sensory" style="color: #2088FF;">Project Page</a><br></h3>
 <h5 align="center">
-<a href="https://www.sophielwang.com/" style="color: #3178C6;">Sophie Wang</a> &nbsp&nbsp&nbsp&nbsp&nbsp
+<a href="https://www.sophielwang.com/" style="color: #3178C6;">Sophie L. Wang</a> &nbsp&nbsp&nbsp&nbsp&nbsp
 <a href="https://web.mit.edu/phillipi/" style="color: #4EAA25;">Phillip Isola</a> &nbsp&nbsp&nbsp&nbsp&nbsp
 <a href="https://briancheung.github.io/" style="color: #E34F26;">Brian Cheung</a> 
 </h5>
