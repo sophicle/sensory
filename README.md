@@ -184,12 +184,13 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) for detai
 If you use this codebase in your research, please cite:
 
 ```
-@article{YourName2025,
-  title={Sensory Prompting},
-  author={Your Name et al.},
-  journal={arXiv preprint},
-  year={2025}
-}
+@article{wang2025words,
+            title={Words That Make Language Models Perceive},
+            author={Wang, Sophie L. and Isola, Phillip and Cheung, Brian},
+            journal={arXiv preprint arXiv:2510.02425},
+            year={2025},
+            url={https://arxiv.org/abs/2510.02425}
+          }
 ```
 
 ## Repository Structure
