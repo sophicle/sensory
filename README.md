@@ -1,6 +1,6 @@
 <h1 align="center">Words That Make Language Models Perceive</h1>
 
-<h3 align="center"><a href="" style="color: #E34F26;">Paper</a>&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp
+<h3 align="center"><a href="https://arxiv.org/abs/2510.02425" style="color: #E34F26;">Paper</a>&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp&nbsp
 <a href="https://www.sophielwang.com/sensory" style="color: #2088FF;">Project Page</a><br></h3>
 <h5 align="center">
 <a href="https://www.sophielwang.com/" style="color: #3178C6;">Sophie Wang</a> &nbsp&nbsp&nbsp&nbsp&nbsp
