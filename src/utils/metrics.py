@@ -410,7 +410,7 @@ def bootstrap_alignment(
     scores = sorted(scores)
     alpha = (1 - ci) / 2
     lo = int(alpha * n_bootstrap)
-    hi = int((1 - alpha) * n_bootstrap) - 1
+    hi = min(int((1 - alpha) * n_bootstrap) - 1, n_bootstrap - 1)
     point_estimate = metric_fn(feats_A, feats_B, **metric_kwargs)
     if not isinstance(point_estimate, (int, float)):
         point_estimate = point_estimate.item()

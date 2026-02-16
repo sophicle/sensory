@@ -175,6 +175,7 @@ class ArtifactSaver:
             mag = _compute_magnitude_spectrum(tensor)
             img_array = _tensor_to_uint8(mag)
             _save_png(img_array, out_path)
+            self._increment_viz_count()  # F11: count towards max_viz_samples
             return out_path
         except Exception as e:
             logger.warning(f"Failed to save magnitude spectrum {out_path}: {e}")
@@ -201,6 +202,7 @@ class ArtifactSaver:
             phase = _compute_phase_map(tensor)
             img_array = _tensor_to_uint8(phase)
             _save_png(img_array, out_path)
+            self._increment_viz_count()  # F11: count towards max_viz_samples
             return out_path
         except Exception as e:
             logger.warning(f"Failed to save phase map {out_path}: {e}")

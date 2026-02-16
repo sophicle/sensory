@@ -151,22 +151,24 @@ def build_commands(args):
             )
 
     # Phase 4: Visualization — generate figures for each LLM's triangle CSV
-    triangle_csvs = [
-        "results/triangle_alignment_{}.csv".format(sub.lower().replace("/", "_"))
-        for sub in DEFAULT_LLM_SUBDIRS
-    ]
-    for i, triangle_csv in enumerate(triangle_csvs):
-        suffix = DEFAULT_LLM_SUBDIRS[i].lower().replace("/", "_")
-        commands.append(
-            (
-                f"Figure Generation ({DEFAULT_LLM_SUBDIRS[i]})",
-                "python scripts/plot_results.py "
-                "--input results/ "
-                f"--output figures/{suffix}/ "
-                f"--triangle {triangle_csv} "
-                f"--summary_output results/summary_statistics_{suffix}.csv",
+    # F8: gated by --skip_figures
+    if not args.skip_figures:
+        triangle_csvs = [
+            "results/triangle_alignment_{}.csv".format(sub.lower().replace("/", "_"))
+            for sub in DEFAULT_LLM_SUBDIRS
+        ]
+        for i, triangle_csv in enumerate(triangle_csvs):
+            suffix = DEFAULT_LLM_SUBDIRS[i].lower().replace("/", "_")
+            commands.append(
+                (
+                    f"Figure Generation ({DEFAULT_LLM_SUBDIRS[i]})",
+                    "python scripts/plot_results.py "
+                    "--input results/ "
+                    f"--output figures/{suffix}/ "
+                    f"--triangle {triangle_csv} "
+                    f"--summary_output results/summary_statistics_{suffix}.csv",
+                )
             )
-        )
 
     return commands
 
@@ -236,6 +238,11 @@ def main():
         "--skip_baseline",
         action="store_true",
         help="Skip baseline alignment verification (assumes already validated).",
+    )
+    parser.add_argument(
+        "--skip_figures",
+        action="store_true",
+        help="Skip figure generation (assumes results CSVs may not exist).",
     )
     parser.add_argument(
         "--skip_prereq_check",

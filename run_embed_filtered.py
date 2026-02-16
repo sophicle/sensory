@@ -358,6 +358,16 @@ def apply_intervention(
             # normalized keys (from bandpass_<lo>_<hi>).
             low = params.get("low_hz", params.get("low", 0.0))
             high = params.get("high_hz", params.get("high", sr / 2.0))
+            # F6: warn if audio bandpass values look like normalized cutoffs
+            if low < 10.0 and high < 10.0:
+                import warnings
+
+                warnings.warn(
+                    f"Audio bandpass cutoffs (low={low}, high={high}) are very small. "
+                    f"Did you pass normalized cutoffs instead of Hz? "
+                    f"For audio, use Hz values (e.g., 500, 2000).",
+                    stacklevel=2,
+                )
             return stft_bandpass(wav, sr=sr, low_hz=low, high_hz=high)
         elif intervention_type == "magnitude_only":
             return reconstruct_magnitude_only_audio(wav, sr=sr)

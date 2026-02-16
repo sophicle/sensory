@@ -60,6 +60,7 @@ class TestBuildCommands:
             "skip_embed": False,
             "skip_align": False,
             "skip_baseline": False,
+            "skip_figures": False,
             "skip_prereq_check": False,
         }
         defaults.update(kwargs)
@@ -132,6 +133,16 @@ class TestBuildCommands:
         names = [name for name, _ in commands]
         assert all("Figure Generation" in n for n in names)
         assert len(names) == len(run_experiments.DEFAULT_LLM_SUBDIRS)
+
+    def test_skip_figures(self):
+        """F8: --skip_figures should exclude figure generation."""
+        args = self._make_args(skip_figures=True)
+        commands = run_experiments.build_commands(args)
+        names = [name for name, _ in commands]
+        assert not any("Figure Generation" in n for n in names)
+        # Other phases should still be present
+        assert "Filtered Embedding Extraction" in names
+        assert "Vision Alignment Computation" in names
 
     def test_commands_are_strings(self):
         args = self._make_args()

@@ -78,7 +78,7 @@ def main():
     # Shards
     shards_dir = Path("downloads/audiocaps_data/shards")
     n_shards = len(list(shards_dir.glob("*.csv"))) if shards_dir.exists() else 0
-    check(
+    all_ok &= check(
         f"AudioCaps shards ({n_shards} files)",
         n_shards > 0,
         "Run: python src/datasets/shard_audiocaps.py",
@@ -87,7 +87,7 @@ def main():
     # WiT dataset
     print("\nWiT dataset:")
     hf_token = os.environ.get("HF_TOKEN", "")
-    check("HF_TOKEN env var", bool(hf_token), "export HF_TOKEN=your_token")
+    all_ok &= check("HF_TOKEN env var", bool(hf_token), "export HF_TOKEN=your_token")
 
     # Output directories
     print("\nOutput directories:")
@@ -102,7 +102,7 @@ def main():
         "runs/wit_imagine",
         "runs/audiocaps_imagine",
     ]:
-        check(d, Path(d).exists())
+        all_ok &= check(d, Path(d).exists())
 
     # Summary
     print("\n" + "=" * 60)

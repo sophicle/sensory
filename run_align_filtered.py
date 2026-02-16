@@ -313,6 +313,9 @@ def main():
                 filtered_subdir.name
             )
             modality = infer_modality(encoder)
+            # F7: spectrogram-bridge dirs use DINOv2 on audio data
+            if intervention_type.startswith("spectrogram"):
+                modality = "spectrogram_bridge"
 
             print(
                 f"[{pair_idx}/{total_pairs}] "

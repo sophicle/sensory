@@ -368,6 +368,7 @@ class TestExperimentsPipelineCommands:
             "skip_embed": False,
             "skip_align": False,
             "skip_baseline": False,
+            "skip_figures": False,
             "skip_prereq_check": False,
         }
         defaults.update(kwargs)

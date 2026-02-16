@@ -556,3 +556,75 @@ class TestComputeSummaryStatistics:
         vis = result[result["modality"] == "vision"]
         if not vis.empty:
             assert vis.iloc[0]["original_score"] == pytest.approx(0.55, abs=0.01)
+
+    def test_decay_slope_uses_log_cutoff(self, tmp_path):
+        """F3: Verify regression is against log(cutoff), not linear cutoff."""
+        # Create data with a known log-linear relationship:
+        # score = 0.1 * log(cutoff) + 0.3
+        cutoffs = [0.05, 0.10, 0.20, 0.35, 0.50, 0.70]
+        known_slope = 0.1
+        known_intercept = 0.3
+        rows = []
+        for cutoff in cutoffs:
+            score = known_slope * np.log(cutoff) + known_intercept
+            rows.append(
+                {
+                    "llm_model": "test_llm",
+                    "prompt_type": "see_prompt",
+                    "dataset": "wit",
+                    "encoder": "dinov2-base",
+                    "modality": "vision",
+                    "intervention_type": "lowpass",
+                    "intervention_param": str(cutoff),
+                    "layer": "mean",
+                    "metric": "mutual_knn",
+                    "score": score,
+                    "ci_low": score - 0.01,
+                    "ci_high": score + 0.01,
+                    "bootstrap_std": 0.005,
+                    "n_samples": 100,
+                }
+            )
+        # Add an original condition
+        rows.append(
+            {
+                "llm_model": "test_llm",
+                "prompt_type": "see_prompt",
+                "dataset": "wit",
+                "encoder": "dinov2-base",
+                "modality": "vision",
+                "intervention_type": "original",
+                "intervention_param": "",
+                "layer": "mean",
+                "metric": "mutual_knn",
+                "score": 0.5,
+                "ci_low": 0.49,
+                "ci_high": 0.51,
+                "bootstrap_std": 0.005,
+                "n_samples": 100,
+            }
+        )
+        df = pd.DataFrame(rows)
+        out_path = tmp_path / "summary_log_test.csv"
+        result = plot_results.compute_summary_statistics(df, out_path)
+        assert result is not None
+
+        vis = result[result["modality"] == "vision"]
+        assert not vis.empty
+        computed_slope = vis.iloc[0]["decay_slope"]
+        computed_r2 = vis.iloc[0]["decay_r2"]
+
+        # If regression uses log(cutoff), slope should match known_slope exactly
+        assert computed_slope == pytest.approx(known_slope, abs=0.001)
+        assert computed_r2 == pytest.approx(1.0, abs=0.001)
+
+    def test_gap_row_present(self, synthetic_df, tmp_path):
+        """F4: Verify gap Δ row is present in summary statistics."""
+        out_path = tmp_path / "summary_gap.csv"
+        result = plot_results.compute_summary_statistics(synthetic_df, out_path)
+        assert result is not None
+
+        gap_rows = result[result["modality"] == "gap"]
+        assert len(gap_rows) > 0, "No gap Δ rows in summary statistics"
+        # Δ = vision original (0.55) - audio original (0.40) = 0.15
+        assert gap_rows.iloc[0]["original_score"] == pytest.approx(0.15, abs=0.01)

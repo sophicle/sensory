@@ -119,8 +119,9 @@ def plot_frequency_curves(df, output_dir, direction="lowpass"):
     """
     Plot alignment vs frequency cutoff for lowpass or highpass sweeps.
 
-    One panel per LLM model. Lines colored by modality. CI shading.
-    Filters to metric == 'mutual_knn', layer == 'mean'.
+    F2 fix: vision and audio use different cutoff scales (normalized 0–1 vs Hz),
+    so they are plotted in separate rows. Layout is modality (rows) × LLM (cols).
+    F5 fix: log scale applied unconditionally per plan spec.
 
     Args:
         df: Full results DataFrame.
@@ -142,38 +143,57 @@ def plot_frequency_curves(df, output_dir, direction="lowpass"):
 
     sub["cutoff"] = sub["intervention_param"].apply(parse_cutoff)
 
-    # For 'original', assign cutoff = 1.0 (normalized) or max Hz for plotting
-    # We need to handle vision (normalized) and audio (Hz) separately
     llm_models = sorted(sub["llm_model"].unique())
+    modalities = sorted(sub["modality"].unique())
     n_models = max(len(llm_models), 1)
-    fig, axes = plt.subplots(1, n_models, figsize=(5 * n_models, 4), squeeze=False)
-    axes = axes.flatten()
+    n_modalities = max(len(modalities), 1)
 
-    for ax_idx, llm_model in enumerate(llm_models):
-        ax = axes[ax_idx]
-        model_data = sub[sub["llm_model"] == llm_model]
+    fig, axes = plt.subplots(
+        n_modalities,
+        n_models,
+        figsize=(5 * n_models, 4 * n_modalities),
+        squeeze=False,
+    )
 
-        hz_scale = False  # default; updated per modality with data
+    for mod_idx, modality in enumerate(modalities):
+        for ax_idx, llm_model in enumerate(llm_models):
+            ax = axes[mod_idx][ax_idx]
+            mod_data = sub[
+                (sub["llm_model"] == llm_model) & (sub["modality"] == modality)
+            ].copy()
 
-        for modality in ["vision", "audio"]:
-            mod_data = model_data[model_data["modality"] == modality].copy()
             if mod_data.empty:
+                ax.text(
+                    0.5,
+                    0.5,
+                    "No data",
+                    ha="center",
+                    va="center",
+                    transform=ax.transAxes,
+                )
+                ax.set_title(f"{llm_model.upper()} — {modality.capitalize()}")
                 continue
 
-            # Separate original and sweep data
             sweep = mod_data[mod_data["intervention_type"] == direction].copy()
             original = mod_data[mod_data["intervention_type"] == "original"]
 
             if sweep.empty:
+                ax.text(
+                    0.5,
+                    0.5,
+                    "No sweep data",
+                    ha="center",
+                    va="center",
+                    transform=ax.transAxes,
+                )
+                ax.set_title(f"{llm_model.upper()} — {modality.capitalize()}")
                 continue
 
-            # Determine scale
             hz_scale = is_hz_scale(sweep["cutoff"].values)
 
             # Add original as the rightmost point
             if not original.empty:
                 orig_row = original.iloc[0].copy()
-                # For lowpass, original = full bandwidth
                 orig_row["cutoff"] = 16000.0 if hz_scale else 1.0
                 sweep = pd.concat([sweep, pd.DataFrame([orig_row])], ignore_index=True)
 
@@ -189,15 +209,16 @@ def plot_frequency_curves(df, output_dir, direction="lowpass"):
             ax.plot(cutoffs, scores, "o-", color=color, label=label, markersize=4)
             ax.fill_between(cutoffs, ci_lo, ci_hi, alpha=0.2, color=color)
 
-        ax.set_title(llm_model.upper())
-        ax.set_xlabel(
-            "Frequency cutoff (Hz)" if hz_scale else "Frequency cutoff (normalized)"
-        )
-        ax.set_ylabel("Mutual k-NN alignment")
-        if hz_scale:
+            ax.set_title(f"{llm_model.upper()} — {modality.capitalize()}")
+            xlabel = (
+                "Frequency cutoff (Hz)" if hz_scale else "Frequency cutoff (normalized)"
+            )
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel("Mutual k-NN alignment")
+            # F5: log scale unconditionally per plan
             ax.set_xscale("log")
-        ax.legend(loc="best")
-        ax.set_ylim(bottom=0)
+            ax.legend(loc="best")
+            ax.set_ylim(bottom=0)
 
     fig.suptitle(f"Frequency-Resolved Alignment ({direction.capitalize()})", y=1.02)
     fig.tight_layout()
@@ -219,9 +240,13 @@ def plot_frequency_curves(df, output_dir, direction="lowpass"):
 
 def plot_gap_decomposition(df, output_dir):
     """
-    Plot Δ(α) = Align_vis↔LLM − Align_aud↔LLM vs frequency cutoff.
+    Plot gap decomposition: per-modality lowpass alignment curves + Δ(original).
 
-    Uses lowpass sweep data. One panel per LLM model.
+    F1 fix: Vision and audio use different cutoff scales (normalized vs Hz),
+    so we plot each modality's lowpass curve in its own subplot row, and show
+    Δ(original) = vis_score − aud_score as a reference annotation. The plan's
+    Δ(α) at every cutoff requires cutoff-scale alignment (not possible with
+    different scales), so we show per-modality curves and Δ at the original.
 
     Returns:
         Path to the saved PDF, or None if insufficient data.
@@ -238,90 +263,115 @@ def plot_gap_decomposition(df, output_dir):
     if not llm_models:
         return None
 
+    # Two rows: vision and audio. Columns: per LLM.
+    modalities = ["vision", "audio"]
     n_models = max(len(llm_models), 1)
-    fig, axes = plt.subplots(1, n_models, figsize=(5 * n_models, 4), squeeze=False)
-    axes = axes.flatten()
+    fig, axes = plt.subplots(
+        2,
+        n_models,
+        figsize=(5 * n_models, 8),
+        squeeze=False,
+    )
 
     has_data = False
 
     for ax_idx, llm_model in enumerate(llm_models):
-        ax = axes[ax_idx]
         model_data = sub[sub["llm_model"] == llm_model]
 
-        # We need both vision and audio data at the same cutoff values to compute gap.
-        # Vision uses normalized cutoffs; audio uses Hz — they're on different scales.
-        # So we compute gap per prompt_type where vision and audio are comparable.
-        # Typically: vision uses see_prompt, audio uses hear_prompt.
-        # The gap is defined as vision(see_prompt) − audio(hear_prompt).
+        vis_data = model_data[model_data["modality"] == "vision"]
+        aud_data = model_data[model_data["modality"] == "audio"]
 
-        vis_data = model_data[model_data["modality"] == "vision"].copy()
-        aud_data = model_data[model_data["modality"] == "audio"].copy()
-
-        if vis_data.empty or aud_data.empty:
-            ax.text(
-                0.5,
-                0.5,
-                "Insufficient data",
-                ha="center",
-                va="center",
-                transform=ax.transAxes,
-            )
-            ax.set_title(llm_model.upper())
-            continue
-
-        # Compute per-modality alignment at original condition
+        # Compute Δ(original) for annotation
         vis_orig = vis_data[vis_data["intervention_type"] == "original"]
         aud_orig = aud_data[aud_data["intervention_type"] == "original"]
-
+        delta_orig = None
+        delta_ci_width = None
         if not vis_orig.empty and not aud_orig.empty:
-            delta_orig = vis_orig.iloc[0]["score"] - aud_orig.iloc[0]["score"]
-            ax.axhline(
-                delta_orig,
-                color="gray",
-                linestyle="--",
-                alpha=0.5,
-                label=f"Δ(original)={delta_orig:.3f}",
-            )
-            has_data = True
+            v_score = vis_orig.iloc[0]["score"]
+            a_score = aud_orig.iloc[0]["score"]
+            delta_orig = v_score - a_score
+            # Propagate CI via quadrature: σ_Δ ≈ sqrt(σ_v² + σ_a²)
+            v_half = (vis_orig.iloc[0]["ci_high"] - vis_orig.iloc[0]["ci_low"]) / 2
+            a_half = (aud_orig.iloc[0]["ci_high"] - aud_orig.iloc[0]["ci_low"]) / 2
+            delta_ci_width = np.sqrt(v_half**2 + a_half**2)
 
-        # F1 fix: Plot per-cutoff gap curves for each modality's lowpass sweep.
-        # Vision and audio have different cutoff scales, so we plot each
-        # modality's alignment vs its own cutoffs, then compute the gap at
-        # each modality's cutoff points independently.
-        for mod_label, mod_data, color in [
-            ("vision", vis_data, "tab:blue"),
-            ("audio", aud_data, "tab:orange"),
-        ]:
+        for mod_idx, (modality, color) in enumerate(
+            [("vision", PALETTE["vision"]), ("audio", PALETTE["audio"])]
+        ):
+            ax = axes[mod_idx][ax_idx]
+            mod_data = model_data[model_data["modality"] == modality].copy()
+
             lp = mod_data[mod_data["intervention_type"] == "lowpass"].copy()
+            orig = mod_data[mod_data["intervention_type"] == "original"]
+
             if lp.empty:
+                ax.text(
+                    0.5,
+                    0.5,
+                    f"No {modality} data",
+                    ha="center",
+                    va="center",
+                    transform=ax.transAxes,
+                )
+                ax.set_title(f"{llm_model.upper()} — {modality.capitalize()}")
                 continue
+
+            hz_scale = is_hz_scale(lp["cutoff"].values)
+
+            # Add original as rightmost point
+            if not orig.empty:
+                orig_row = orig.iloc[0].copy()
+                orig_row["cutoff"] = 16000.0 if hz_scale else 1.0
+                lp = pd.concat([lp, pd.DataFrame([orig_row])], ignore_index=True)
+
             lp = lp.sort_values("cutoff")
             cutoffs = lp["cutoff"].values
             scores = lp["score"].values
-            if len(cutoffs) >= 2:
-                ax.plot(
-                    cutoffs,
-                    scores,
-                    marker="o",
-                    markersize=3,
-                    color=color,
-                    label=f"{mod_label} lowpass",
-                )
-                if "ci_low" in lp.columns and "ci_high" in lp.columns:
-                    ax.fill_between(
-                        cutoffs,
-                        lp["ci_low"].values,
-                        lp["ci_high"].values,
-                        alpha=0.15,
-                        color=color,
-                    )
-                has_data = True
 
-        ax.axhline(0, color="black", linestyle="-", alpha=0.3)
-        ax.set_title(llm_model.upper())
-        ax.set_xlabel("Frequency cutoff")
-        ax.set_ylabel("Alignment score (mutual-kNN)")
-        ax.legend(loc="best", fontsize=7)
+            ax.plot(
+                cutoffs,
+                scores,
+                "o-",
+                color=color,
+                label=f"{modality} lowpass",
+                markersize=4,
+            )
+            if "ci_low" in lp.columns and "ci_high" in lp.columns:
+                ax.fill_between(
+                    cutoffs,
+                    lp["ci_low"].values,
+                    lp["ci_high"].values,
+                    alpha=0.2,
+                    color=color,
+                )
+            has_data = True
+
+            # Annotate Δ(original) on each subplot
+            if delta_orig is not None:
+                delta_text = f"Δ(orig)={delta_orig:.3f}"
+                if delta_ci_width is not None:
+                    delta_text += f" ± {delta_ci_width:.3f}"
+                ax.annotate(
+                    delta_text,
+                    xy=(0.98, 0.02),
+                    xycoords="axes fraction",
+                    ha="right",
+                    va="bottom",
+                    fontsize=8,
+                    bbox=dict(
+                        boxstyle="round,pad=0.3", fc="lightyellow", ec="gray", alpha=0.8
+                    ),
+                )
+
+            ax.set_title(f"{llm_model.upper()} — {modality.capitalize()}")
+            xlabel = (
+                "Frequency cutoff (Hz)" if hz_scale else "Frequency cutoff (normalized)"
+            )
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel("Δ alignment (mutual k-NN)")
+            ax.set_xscale("log")
+            ax.legend(loc="best", fontsize=8)
+            ax.set_ylim(bottom=0)
 
     if not has_data:
         plt.close(fig)
@@ -395,8 +445,8 @@ def plot_phase_magnitude(df, output_dir):
                 if not cond_data.empty:
                     row = cond_data.iloc[0]
                     scores.append(row["score"])
-                    ci_lo.append(row["score"] - row["ci_low"])
-                    ci_hi.append(row["ci_high"] - row["score"])
+                    ci_lo.append(max(0, row["score"] - row["ci_low"]))
+                    ci_hi.append(max(0, row["ci_high"] - row["score"]))
                 else:
                     scores.append(0)
                     ci_lo.append(0)
@@ -559,7 +609,7 @@ def plot_spectrogram_triangle(df, output_dir, triangle_df=None):
 
 
 # ---------------------------------------------------------------------------
-# Figure 5: Control suite
+# Figure 6: Control suite
 # ---------------------------------------------------------------------------
 
 
@@ -647,6 +697,7 @@ def plot_controls(df, output_dir):
         ax.set_title(llm_model.upper())
         ax.set_xlabel("Frequency cutoff (normalized)")
         ax.set_ylabel("Mutual k-NN alignment")
+        ax.set_xscale("log")  # F13: log scale for consistency with other figures
         ax.legend(loc="best", fontsize=8)
         ax.set_ylim(bottom=0)
 
@@ -734,16 +785,19 @@ def compute_summary_statistics(df, output_path):
             from scipy.stats import linregress
 
             # F2 fix: plan specifies regression of alignment vs log(cutoff)
+            # F12 fix: if insufficient positive cutoffs, return NaN (no fallback)
             positive_mask = cutoffs > 0
             if positive_mask.sum() >= 2:
                 result = linregress(
                     np.log(cutoffs[positive_mask]), scores[positive_mask]
                 )
+                row["decay_slope"] = result.slope
+                row["decay_intercept"] = result.intercept
+                row["decay_r2"] = result.rvalue**2
             else:
-                result = linregress(cutoffs, scores)
-            row["decay_slope"] = result.slope
-            row["decay_intercept"] = result.intercept
-            row["decay_r2"] = result.rvalue**2
+                row["decay_slope"] = float("nan")
+                row["decay_intercept"] = float("nan")
+                row["decay_r2"] = float("nan")
         else:
             row["band_auc"] = float("nan")
             row["decay_slope"] = float("nan")
@@ -756,6 +810,42 @@ def compute_summary_statistics(df, output_path):
         return None
 
     summary_df = pd.DataFrame(rows)
+
+    # F4: compute gap Δ = vision_original − audio_original per (llm_model)
+    gap_rows = []
+    for llm_model in summary_df["llm_model"].unique():
+        llm_data = summary_df[summary_df["llm_model"] == llm_model]
+        vis = llm_data[llm_data["modality"] == "vision"]
+        aud = llm_data[llm_data["modality"] == "audio"]
+        if not vis.empty and not aud.empty:
+            v_score = vis.iloc[0]["original_score"]
+            a_score = aud.iloc[0]["original_score"]
+            if not (np.isnan(v_score) or np.isnan(a_score)):
+                v_half = (
+                    vis.iloc[0]["original_ci_high"] - vis.iloc[0]["original_ci_low"]
+                ) / 2
+                a_half = (
+                    aud.iloc[0]["original_ci_high"] - aud.iloc[0]["original_ci_low"]
+                ) / 2
+                gap_rows.append(
+                    {
+                        "modality": "gap",
+                        "llm_model": llm_model,
+                        "prompt_type": "vision-audio",
+                        "encoder": "gap",
+                        "original_score": v_score - a_score,
+                        "original_ci_low": (v_score - a_score)
+                        - np.sqrt(v_half**2 + a_half**2),
+                        "original_ci_high": (v_score - a_score)
+                        + np.sqrt(v_half**2 + a_half**2),
+                        "band_auc": float("nan"),
+                        "decay_slope": float("nan"),
+                        "decay_intercept": float("nan"),
+                        "decay_r2": float("nan"),
+                    }
+                )
+    if gap_rows:
+        summary_df = pd.concat([summary_df, pd.DataFrame(gap_rows)], ignore_index=True)
 
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

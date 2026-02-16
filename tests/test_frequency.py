@@ -128,15 +128,33 @@ class TestImageFilters:
         assert result.shape == sample_image_tensor.shape
 
     def test_reconstruct_phase_scrambled(self, sample_image_tensor):
-        """Phase-scrambled reconstruction should be real-valued."""
+        """Phase-scrambled reconstruction preserves magnitude spectrum."""
         from src.frequency.image_filters import reconstruct_phase_scrambled
 
         torch.manual_seed(42)
         result = reconstruct_phase_scrambled(sample_image_tensor)
         assert result.shape == sample_image_tensor.shape
-        # Result should be real (no significant imaginary component)
-        # Since we take .real, this is guaranteed, but check it's finite
         assert torch.isfinite(result).all()
+
+        # F9: Verify magnitude spectrum is approximately preserved
+        x = sample_image_tensor.float()
+        fft_orig = torch.fft.fft2(x)
+        fft_result = torch.fft.fft2(result.float())
+        mag_orig = torch.abs(fft_orig)
+        mag_result = torch.abs(fft_result)
+        # Normalize per-channel for comparison
+        for c in range(mag_orig.shape[0]):
+            norm_orig = mag_orig[c].max()
+            if norm_orig > 0:
+                rel_err = (mag_result[c] - mag_orig[c]).abs() / (norm_orig + 1e-8)
+                # Energy normalization scales the output, so magnitudes differ by
+                # a global factor. Check that the *pattern* is similar via correlation.
+                corr = torch.corrcoef(
+                    torch.stack([mag_orig[c].flatten(), mag_result[c].flatten()])
+                )[0, 1]
+                assert corr > 0.9, (
+                    f"Magnitude correlation {corr:.3f} too low for channel {c}"
+                )
 
     def test_reconstruct_magnitude_only_conjugate_symmetry(self, sample_image_tensor):
         """F8: Verify conjugate symmetry by reconstructing spectrum BEFORE .real."""
