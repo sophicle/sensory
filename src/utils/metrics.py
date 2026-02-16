@@ -375,7 +375,7 @@ if __name__ == "__main__":
 
 
 def bootstrap_alignment(
-    feats_A, feats_B, metric_fn, n_bootstrap=1000, ci=0.95, **metric_kwargs
+    feats_A, feats_B, metric_fn, n_bootstrap=1000, ci=0.95, seed=42, **metric_kwargs
 ):
     """
     Compute alignment with bootstrap confidence intervals.
@@ -386,15 +386,20 @@ def bootstrap_alignment(
         metric_fn: callable that takes (feats_A, feats_B, **kwargs) -> float.
         n_bootstrap: number of bootstrap resamples.
         ci: confidence interval width (e.g. 0.95).
+        seed: random seed for reproducible bootstrap resampling (default: 42).
+              Set to None to use unseeded randomness.
         **metric_kwargs: passed to metric_fn (e.g. topk=10).
 
     Returns:
-        dict with keys: 'score', 'ci_low', 'ci_high', 'std', 'scores'.
+        dict with keys: 'score', 'ci_low', 'ci_high', 'std', 'scores', 'seed'.
     """
     n = feats_A.shape[0]
+    rng = torch.Generator(device=feats_A.device)
+    if seed is not None:
+        rng.manual_seed(seed)
     scores = []
     for _ in range(n_bootstrap):
-        idx = torch.randint(0, n, (n,), device=feats_A.device)
+        idx = torch.randint(0, n, (n,), device=feats_A.device, generator=rng)
         s = metric_fn(feats_A[idx], feats_B[idx], **metric_kwargs)
         scores.append(s if isinstance(s, (int, float)) else s.item())
     scores = sorted(scores)
@@ -410,4 +415,5 @@ def bootstrap_alignment(
         "ci_high": scores[hi],
         "std": torch.tensor(scores).std().item(),
         "scores": scores,
+        "seed": seed,
     }
