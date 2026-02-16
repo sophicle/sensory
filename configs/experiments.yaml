@@ -1,0 +1,74 @@
+# Experiment configuration for Frequency-Resolved Kernel Alignment
+# for Cross-Modal Sensory Grounding
+
+# Shared settings
+defaults:
+  k_values: [5, 10, 20, 50]
+  primary_k: 10
+  bootstrap_n: 1000
+  bootstrap_ci: 0.95
+  generation_length: 128
+  outlier_q: 0.95
+
+# Datasets
+datasets:
+  vision:
+    wit:
+      split: "train"  # HF "minhuh/prh" revision "wit_1024"
+      n_samples: 1024
+  audio:
+    audiocaps:
+      shard: "audiocaps_shard_1.csv"
+      audio_dir: "downloads/audiocaps_data/audiocaps_raw_audio"
+      n_samples: 975
+
+# Models
+models:
+  llm:
+    - name: "Qwen/Qwen3-4B"
+      short: "qwen3_4b"
+    - name: "Qwen/Qwen3-14B"
+      short: "qwen3_14b"
+  vision_encoders:
+    - name: "facebook/dinov2-base"
+      short: "dinov2-base"
+  audio_encoders:
+    - name: "beats/BEATs_iter3"
+      short: "BEATs_iter3"
+
+# Prompt templates
+prompts:
+  see_prompt: "Imagine what it would look like to see: {caption}"
+  hear_prompt: "Imagine what it would sound like to hear: {caption}"
+  plain_prompt: "Imagine: {caption}"
+
+# Experiment E1: Frequency-band sweep
+E1_band_sweep:
+  image_cutoffs: [0.05, 0.10, 0.20, 0.35, 0.50, 0.70, 1.0]
+  audio_cutoffs_hz: [500, 1000, 2000, 4000, 8000, 16000]
+  filter_modes: ["hard", "butterworth"]
+  primary_filter_mode: "hard"
+  directions: ["lowpass", "highpass"]
+
+# Experiment E2: Phase vs magnitude
+E2_phase_magnitude:
+  conditions:
+    - "original"
+    - "magnitude_only"
+    - "phase_only"
+    - "phase_scrambled"
+
+# Experiment E4: Spectrogram bridge
+E4_spectrogram_bridge:
+  n_mels: 128
+  hop_length: 512
+  n_fft: 1024
+  target_size: 224
+  colormap: "gray"
+  scaling: "log"  # log(1 + S)
+
+# Experiment E5: Frequency-native encoders
+E5_freq_native:
+  encoders:
+    - name: "gfnet-h-b"
+      source: "timm"
