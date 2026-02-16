@@ -29,6 +29,7 @@ import argparse
 import time
 from pathlib import Path
 
+import yaml
 import torch
 import torch.nn.functional as F
 import pandas as pd
@@ -36,6 +37,17 @@ import pandas as pd
 from src.utils.align import load_pt_embeddings
 from src.utils.metrics import AlignmentMetrics, bootstrap_alignment, remove_outliers
 from src.tracking import RunContext
+
+
+def _load_config_defaults(config_path):
+    """Load YAML config and return the 'defaults' section, or empty dict."""
+    try:
+        with open(config_path) as f:
+            cfg = yaml.safe_load(f) or {}
+        return cfg.get("defaults", {})
+    except Exception:
+        return {}
+
 
 # Import processing helpers from run_align_filtered
 from run_align_filtered import (
@@ -193,6 +205,12 @@ def main():
         description="Compute three-way alignment for the spectrogram bridge experiment."
     )
     parser.add_argument(
+        "--config",
+        type=str,
+        default="configs/experiments.yaml",
+        help="Path to experiment config YAML (provides defaults for hyperparams).",
+    )
+    parser.add_argument(
         "--beats_dir",
         type=str,
         required=True,
@@ -217,13 +235,29 @@ def main():
         default="results/triangle_alignment.csv",
         help="Output CSV path.",
     )
-    parser.add_argument("--k", type=int, default=10, help="k for mutual-kNN.")
     parser.add_argument(
-        "--bootstrap_n", type=int, default=1000, help="Bootstrap resamples."
+        "--k",
+        type=int,
+        default=None,
+        help="k for mutual-kNN (default: from config or 10).",
     )
-    parser.add_argument("--bootstrap_ci", type=float, default=0.95, help="CI width.")
     parser.add_argument(
-        "--outlier_q", type=float, default=0.95, help="Outlier clamping quantile."
+        "--bootstrap_n",
+        type=int,
+        default=None,
+        help="Bootstrap resamples (default: from config or 1000).",
+    )
+    parser.add_argument(
+        "--bootstrap_ci",
+        type=float,
+        default=None,
+        help="CI width (default: from config or 0.95).",
+    )
+    parser.add_argument(
+        "--outlier_q",
+        type=float,
+        default=None,
+        help="Outlier clamping quantile (default: from config or 0.95).",
     )
     parser.add_argument(
         "--include_filtered",
@@ -243,6 +277,17 @@ def main():
     )
     args = parser.parse_args()
 
+    # Load config defaults and apply where CLI args were not provided
+    cfg = _load_config_defaults(args.config)
+    if args.k is None:
+        args.k = cfg.get("primary_k", 10)
+    if args.bootstrap_n is None:
+        args.bootstrap_n = cfg.get("bootstrap_n", 1000)
+    if args.bootstrap_ci is None:
+        args.bootstrap_ci = cfg.get("bootstrap_ci", 0.95)
+    if args.outlier_q is None:
+        args.outlier_q = cfg.get("outlier_q", 0.95)
+
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
@@ -254,7 +299,8 @@ def main():
 
     # --- Tracking setup ---
     out_path = Path(args.output)
-    ctx = RunContext(output_dir=out_path.parent, cli_args=args)
+    config_path = args.config if Path(args.config).exists() else None
+    ctx = RunContext(output_dir=out_path.parent, cli_args=args, config_path=config_path)
     ctx.capture()
     ctx.add("device", device)
     ctx.save()

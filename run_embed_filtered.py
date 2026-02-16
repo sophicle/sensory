@@ -258,7 +258,9 @@ SPECTROGRAM_INTERVENTIONS = {
 }
 
 
-def apply_intervention(raw_input, intervention_type, params, modality):
+def apply_intervention(
+    raw_input, intervention_type, params, modality, spectrogram_kwargs=None
+):
     """
     Apply a frequency intervention to a raw input tensor.
 
@@ -267,6 +269,8 @@ def apply_intervention(raw_input, intervention_type, params, modality):
         intervention_type: string from parse_intervention().
         params: dict from parse_intervention().
         modality: 'vision' or 'audio'.
+        spectrogram_kwargs: optional dict of kwargs for waveform_to_spectrogram_image
+            (n_mels, n_fft, hop_length, colormap, target_size).
 
     Returns:
         Filtered tensor. For spectrogram interventions on audio, returns a
@@ -274,6 +278,8 @@ def apply_intervention(raw_input, intervention_type, params, modality):
     """
     if intervention_type == "original":
         return raw_input
+
+    spec_kw = spectrogram_kwargs or {}
 
     # --- Spectrogram interventions (audio -> image) ---
     if intervention_type in SPECTROGRAM_INTERVENTIONS:
@@ -284,21 +290,17 @@ def apply_intervention(raw_input, intervention_type, params, modality):
             )
         waveform = raw_input
         if intervention_type == "spectrogram":
-            return waveform_to_spectrogram_image(waveform, sr=16000, target_size=224)
+            return waveform_to_spectrogram_image(waveform, sr=16000, **spec_kw)
         elif intervention_type == "spectrogram_lowpass":
             filtered_wav = stft_lowpass(
                 waveform, sr=16000, cutoff_hz=params["cutoff_hz"]
             )
-            return waveform_to_spectrogram_image(
-                filtered_wav, sr=16000, target_size=224
-            )
+            return waveform_to_spectrogram_image(filtered_wav, sr=16000, **spec_kw)
         elif intervention_type == "spectrogram_highpass":
             filtered_wav = stft_highpass(
                 waveform, sr=16000, cutoff_hz=params["cutoff_hz"]
             )
-            return waveform_to_spectrogram_image(
-                filtered_wav, sr=16000, target_size=224
-            )
+            return waveform_to_spectrogram_image(filtered_wav, sr=16000, **spec_kw)
 
     # --- Vision interventions ---
     if modality == "vision":
@@ -401,8 +403,8 @@ def encode(model, filtered_input, model_name, intervention_type, device="cuda"):
 # ---------------------------------------------------------------------------
 
 
-def _load_config_defaults(config_path):
-    """Load YAML config and return as dict, or empty dict on failure."""
+def _load_config(config_path):
+    """Load full YAML config, or empty dict on failure."""
     try:
         with open(config_path) as f:
             return yaml.safe_load(f) or {}
@@ -490,6 +492,14 @@ def main():
     do_save_inputs = args.save_inputs and not args.no_save_inputs
     do_save_freq_viz = args.save_freq_viz and not args.no_save_freq_viz
 
+    # Load config for spectrogram parameters and metadata
+    config = _load_config(args.config)
+    e4_cfg = config.get("E4_spectrogram_bridge", {})
+    spectrogram_kwargs = {}
+    for key in ("n_mels", "n_fft", "hop_length", "target_size", "colormap"):
+        if key in e4_cfg:
+            spectrogram_kwargs[key] = e4_cfg[key]
+
     # Set seeds for reproducibility of stochastic interventions
     seeds = {"torch": 42, "numpy": 42}
     torch.manual_seed(seeds["torch"])
@@ -543,6 +553,8 @@ def main():
     ctx.add("intervention_params", intervention_params)
     ctx.add("modality", modality)
     ctx.add("is_spectrogram", is_spectrogram)
+    if spectrogram_kwargs:
+        ctx.add("spectrogram_kwargs", spectrogram_kwargs)
     ctx.save()
     print(f"  Saved run_metadata.json")
 
@@ -606,7 +618,11 @@ def main():
 
             # Apply frequency intervention
             filtered_input = apply_intervention(
-                raw_input, intervention_type, intervention_params, modality
+                raw_input,
+                intervention_type,
+                intervention_params,
+                modality,
+                spectrogram_kwargs=spectrogram_kwargs,
             )
 
             # --- Save filtered input ---
