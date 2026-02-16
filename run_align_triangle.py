@@ -1,0 +1,386 @@
+"""
+Three-way pairwise alignment for the spectrogram bridge experiment (E4).
+
+Computes alignment between three representation spaces:
+    1. BEATs embeddings (native audio encoder)
+    2. Spectrogram-DINOv2 embeddings (audio-as-image via vision encoder)
+    3. LLM generative representations
+
+Produces a CSV with rows for each of the three pairs, optionally under
+band-filtered spectrogram conditions.
+
+Usage:
+    python run_align_triangle.py \
+        --beats_dir runs/audiocaps_sensory_encoders/BEATs_iter3 \
+        --spectrogram_dir runs/audiocaps_spectrogram_bridge/dinov2-base_spectrogram \
+        --llm_dir runs/audiocaps_imagine/Qwen3_4B_tokens128_hear_prompt \
+        --output results/triangle_alignment.csv
+
+    # Include band-filtered spectrogram conditions:
+    python run_align_triangle.py \
+        --beats_dir runs/audiocaps_sensory_encoders/BEATs_iter3 \
+        --spectrogram_dir runs/audiocaps_spectrogram_bridge \
+        --llm_dir runs/audiocaps_imagine/Qwen3_4B_tokens128_hear_prompt \
+        --output results/triangle_alignment.csv \
+        --include_filtered
+"""
+
+import argparse
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+import pandas as pd
+
+from src.utils.align import load_pt_embeddings
+from src.utils.metrics import AlignmentMetrics, bootstrap_alignment, remove_outliers
+
+# Import processing helpers from run_align_filtered
+from run_align_filtered import (
+    process_sensory_embeddings,
+    process_llm_embeddings,
+    parse_filtered_dirname,
+    parse_llm_dirname,
+)
+
+
+# ---------------------------------------------------------------------------
+# Core alignment computation for a pair
+# ---------------------------------------------------------------------------
+
+
+def compute_pairwise_alignment(
+    emb_a,
+    emb_b,
+    k=10,
+    bootstrap_n=1000,
+    bootstrap_ci=0.95,
+    outlier_q=0.95,
+    device="cpu",
+):
+    """
+    Compute mutual-kNN and CKA alignment between two embedding matrices.
+
+    Args:
+        emb_a: Tensor of shape (N, D).
+        emb_b: Tensor of shape (N, D).
+        k: k for mutual-kNN.
+        bootstrap_n: Number of bootstrap resamples.
+        bootstrap_ci: CI width.
+        outlier_q: Outlier clamping quantile.
+        device: Torch device.
+
+    Returns:
+        List of dicts with metric results.
+    """
+    x = remove_outliers(emb_a.float(), q=outlier_q).to(device)
+    y = remove_outliers(emb_b.float(), q=outlier_q).to(device)
+    x = F.normalize(x, p=2, dim=-1)
+    y = F.normalize(y, p=2, dim=-1)
+
+    rows = []
+    n_samples = x.shape[0]
+
+    # Mutual-kNN with bootstrap
+    mknn_result = bootstrap_alignment(
+        x,
+        y,
+        AlignmentMetrics.mutual_knn,
+        n_bootstrap=bootstrap_n,
+        ci=bootstrap_ci,
+        topk=k,
+    )
+    rows.append(
+        {
+            "metric": "mutual_knn",
+            "score": mknn_result["score"],
+            "ci_low": mknn_result["ci_low"],
+            "ci_high": mknn_result["ci_high"],
+            "bootstrap_std": mknn_result["std"],
+            "n_samples": n_samples,
+        }
+    )
+
+    # CKA
+    cka_score = AlignmentMetrics.cka(x, y)
+    if not isinstance(cka_score, (int, float)):
+        cka_score = cka_score.item()
+    rows.append(
+        {
+            "metric": "cka",
+            "score": cka_score,
+            "ci_low": float("nan"),
+            "ci_high": float("nan"),
+            "bootstrap_std": float("nan"),
+            "n_samples": n_samples,
+        }
+    )
+
+    return rows
+
+
+def load_and_process_sensory(directory):
+    """Load and process sensory embeddings to (N, D) dict."""
+    raw = load_pt_embeddings(directory)
+    return process_sensory_embeddings(raw)
+
+
+def load_and_process_llm(directory, layer="mean"):
+    """
+    Load LLM embeddings and return dict of {key: (D,)} for mean-layer,
+    or {key: (L, D)} for all-layers.
+    """
+    raw = load_pt_embeddings(directory)
+    processed = process_llm_embeddings(raw)
+    if layer == "mean":
+        # Mean over layers -> (D,) per sample
+        return {k: v.mean(dim=0) if v.ndim == 2 else v for k, v in processed.items()}
+    return processed
+
+
+def align_pair(
+    dict_a,
+    dict_b,
+    pair_name,
+    layer="mean",
+    k=10,
+    bootstrap_n=1000,
+    bootstrap_ci=0.95,
+    outlier_q=0.95,
+    device="cpu",
+):
+    """
+    Align two embedding dicts, pairing by common keys.
+
+    Returns list of row dicts annotated with pair name and layer.
+    """
+    common_keys = sorted(set(dict_a) & set(dict_b))
+    if len(common_keys) < 10:
+        return []
+
+    a_stack = torch.stack([dict_a[k_] for k_ in common_keys])
+    b_stack = torch.stack([dict_b[k_] for k_ in common_keys])
+
+    # Handle multi-dim (e.g. LLM per-layer)
+    # If both are 2D (N, D), compute directly
+    if a_stack.ndim == 2 and b_stack.ndim == 2:
+        rows = compute_pairwise_alignment(
+            a_stack,
+            b_stack,
+            k,
+            bootstrap_n,
+            bootstrap_ci,
+            outlier_q,
+            device,
+        )
+        for r in rows:
+            r["pair"] = pair_name
+            r["layer"] = layer
+        return rows
+
+    return []
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Compute three-way alignment for the spectrogram bridge experiment."
+    )
+    parser.add_argument(
+        "--beats_dir",
+        type=str,
+        required=True,
+        help="Directory with BEATs embeddings (e.g. runs/audiocaps_sensory_encoders/BEATs_iter3).",
+    )
+    parser.add_argument(
+        "--spectrogram_dir",
+        type=str,
+        required=True,
+        help="Directory with spectrogram-DINOv2 embeddings. If --include_filtered, "
+        "this is the parent dir containing subdirectories.",
+    )
+    parser.add_argument(
+        "--llm_dir",
+        type=str,
+        required=True,
+        help="Directory with LLM embeddings (e.g. runs/audiocaps_imagine/Qwen3_4B_tokens128_hear_prompt).",
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default="results/triangle_alignment.csv",
+        help="Output CSV path.",
+    )
+    parser.add_argument("--k", type=int, default=10, help="k for mutual-kNN.")
+    parser.add_argument(
+        "--bootstrap_n", type=int, default=1000, help="Bootstrap resamples."
+    )
+    parser.add_argument("--bootstrap_ci", type=float, default=0.95, help="CI width.")
+    parser.add_argument(
+        "--outlier_q", type=float, default=0.95, help="Outlier clamping quantile."
+    )
+    parser.add_argument(
+        "--include_filtered",
+        action="store_true",
+        help="Include band-filtered spectrogram conditions from subdirs of spectrogram_dir.",
+    )
+    parser.add_argument(
+        "--all_layers",
+        action="store_true",
+        help="Compute per-layer alignment for LLM pairs.",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default=None,
+        help="Device (default: cuda if available, else cpu).",
+    )
+    args = parser.parse_args()
+
+    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using device: {device}")
+
+    beats_path = Path(args.beats_dir)
+    spec_path = Path(args.spectrogram_dir)
+    llm_path = Path(args.llm_dir)
+
+    results = []
+    llm_model, prompt_type = "", ""
+
+    # Parse LLM dirname for metadata
+    llm_model, prompt_type = parse_llm_dirname(llm_path.name)
+
+    # Load BEATs embeddings
+    print(f"Loading BEATs embeddings from {beats_path}...")
+    beats_emb = load_and_process_sensory(beats_path)
+    print(f"  Loaded {len(beats_emb)} samples.")
+
+    # Load LLM embeddings
+    print(f"Loading LLM embeddings from {llm_path}...")
+    llm_emb_mean = load_and_process_llm(llm_path, layer="mean")
+    print(f"  Loaded {len(llm_emb_mean)} samples.")
+
+    # Determine spectrogram directories to process
+    spec_dirs = []
+    if args.include_filtered and spec_path.is_dir():
+        # Look for subdirectories
+        subdirs = sorted([d for d in spec_path.iterdir() if d.is_dir()])
+        if subdirs:
+            spec_dirs = subdirs
+        else:
+            spec_dirs = [spec_path]
+    else:
+        spec_dirs = [spec_path]
+
+    for spec_dir in spec_dirs:
+        # Parse intervention info
+        _, intervention_type, intervention_param = parse_filtered_dirname(spec_dir.name)
+
+        print(f"\nProcessing spectrogram dir: {spec_dir.name}")
+        print(f"  intervention: {intervention_type} {intervention_param}")
+
+        # Load spectrogram-DINOv2 embeddings
+        spec_emb = load_and_process_sensory(spec_dir)
+        if not spec_emb:
+            print(f"  SKIPPED (no embeddings)")
+            continue
+        print(f"  Loaded {len(spec_emb)} spectrogram embeddings.")
+
+        base_meta = {
+            "llm_model": llm_model,
+            "prompt_type": prompt_type,
+            "dataset": "audiocaps",
+            "intervention_type": intervention_type,
+            "intervention_param": intervention_param,
+        }
+
+        # Pair 1: BEATs ↔ LLM
+        print("  Computing BEATs <-> LLM alignment...")
+        rows = align_pair(
+            beats_emb,
+            llm_emb_mean,
+            "beats_llm",
+            layer="mean",
+            k=args.k,
+            bootstrap_n=args.bootstrap_n,
+            bootstrap_ci=args.bootstrap_ci,
+            outlier_q=args.outlier_q,
+            device=device,
+        )
+        for r in rows:
+            r.update(base_meta)
+        results.extend(rows)
+
+        # Pair 2: Spectrogram-DINOv2 ↔ LLM
+        print("  Computing Spectrogram-DINOv2 <-> LLM alignment...")
+        rows = align_pair(
+            spec_emb,
+            llm_emb_mean,
+            "spectrogram_llm",
+            layer="mean",
+            k=args.k,
+            bootstrap_n=args.bootstrap_n,
+            bootstrap_ci=args.bootstrap_ci,
+            outlier_q=args.outlier_q,
+            device=device,
+        )
+        for r in rows:
+            r.update(base_meta)
+        results.extend(rows)
+
+        # Pair 3: BEATs ↔ Spectrogram-DINOv2
+        print("  Computing BEATs <-> Spectrogram-DINOv2 alignment...")
+        rows = align_pair(
+            beats_emb,
+            spec_emb,
+            "beats_spectrogram",
+            layer="mean",
+            k=args.k,
+            bootstrap_n=args.bootstrap_n,
+            bootstrap_ci=args.bootstrap_ci,
+            outlier_q=args.outlier_q,
+            device=device,
+        )
+        for r in rows:
+            r.update(base_meta)
+        results.extend(rows)
+
+    # Save
+    if results:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        col_order = [
+            "pair",
+            "llm_model",
+            "prompt_type",
+            "dataset",
+            "intervention_type",
+            "intervention_param",
+            "layer",
+            "metric",
+            "score",
+            "ci_low",
+            "ci_high",
+            "bootstrap_std",
+            "n_samples",
+        ]
+        df = pd.DataFrame(results)
+        existing_cols = [c for c in col_order if c in df.columns]
+        extra_cols = [c for c in df.columns if c not in col_order]
+        df = df[existing_cols + extra_cols]
+
+        df.to_csv(out_path, index=False)
+        print(f"\nSaved {len(df)} rows to {out_path}")
+    else:
+        print("\nNo results to save.")
+
+    print("Done.")
+
+
+if __name__ == "__main__":
+    main()
