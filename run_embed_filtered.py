@@ -20,9 +20,11 @@ Usage:
 import argparse
 import re
 import os
+import time
 import torch
 import torchaudio
 import numpy as np
+import yaml
 from pathlib import Path
 
 from src.frequency import (
@@ -399,6 +401,15 @@ def encode(model, filtered_input, model_name, intervention_type, device="cuda"):
 # ---------------------------------------------------------------------------
 
 
+def _load_config_defaults(config_path):
+    """Load YAML config and return as dict, or empty dict on failure."""
+    try:
+        with open(config_path) as f:
+            return yaml.safe_load(f) or {}
+    except Exception:
+        return {}
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Generate filtered embeddings for frequency intervention experiments."
@@ -442,13 +453,47 @@ def main():
     parser.add_argument(
         "--device", type=str, default="cuda", help="Device for model inference."
     )
+    # Tracking options
+    parser.add_argument(
+        "--save_inputs",
+        action="store_true",
+        default=True,
+        help="Save filtered inputs as images/audio alongside embeddings.",
+    )
+    parser.add_argument(
+        "--no_save_inputs",
+        action="store_true",
+        default=False,
+        help="Disable saving filtered inputs.",
+    )
+    parser.add_argument(
+        "--save_freq_viz",
+        action="store_true",
+        default=True,
+        help="Save frequency domain visualizations (magnitude, phase).",
+    )
+    parser.add_argument(
+        "--no_save_freq_viz",
+        action="store_true",
+        default=False,
+        help="Disable frequency visualizations.",
+    )
+    parser.add_argument(
+        "--max_viz_samples",
+        type=int,
+        default=50,
+        help="Max samples to save freq visualizations for (-1 for all).",
+    )
     args = parser.parse_args()
 
     skip_existing = args.skip_existing and not args.no_skip_existing
+    do_save_inputs = args.save_inputs and not args.no_save_inputs
+    do_save_freq_viz = args.save_freq_viz and not args.no_save_freq_viz
 
     # Set seeds for reproducibility of stochastic interventions
-    torch.manual_seed(42)
-    np.random.seed(42)
+    seeds = {"torch": 42, "numpy": 42}
+    torch.manual_seed(seeds["torch"])
+    np.random.seed(seeds["numpy"])
 
     # Parse the intervention
     intervention_type, intervention_params = parse_intervention(args.intervention)
@@ -485,6 +530,40 @@ def main():
     print(f"Output directory: {out_dir}")
     print(f"Intervention: {intervention_type} | Params: {intervention_params}")
 
+    # --- Tracking setup ---
+    from src.tracking import RunContext, ArtifactSaver, log_model_info
+
+    # Write experiment metadata
+    config_path = args.config if Path(args.config).exists() else None
+    ctx = RunContext(
+        output_dir=out_dir, cli_args=args, config_path=config_path, seeds=seeds
+    )
+    ctx.capture()
+    ctx.add("intervention_type", intervention_type)
+    ctx.add("intervention_params", intervention_params)
+    ctx.add("modality", modality)
+    ctx.add("is_spectrogram", is_spectrogram)
+    ctx.save()
+    print(f"  Saved run_metadata.json")
+
+    # Log model info
+    beats_ckpt = None
+    if "beats" in args.model.lower():
+        beats_ckpt = Path("downloads/beats_models/BEATs_iter3.pt")
+        if not beats_ckpt.exists():
+            beats_ckpt = None
+    log_model_info(model, args.model, out_dir, checkpoint_path=beats_ckpt)
+    print(f"  Saved model_info.json")
+
+    # Set up artifact saver
+    saver = ArtifactSaver(
+        output_dir=out_dir,
+        save_inputs=do_save_inputs,
+        save_freq_viz=do_save_freq_viz,
+        max_viz_samples=args.max_viz_samples,
+    )
+    saver.setup()
+
     # Iterate over samples
     if args.dataset == "wit":
         iterator = enumerate(dataset)
@@ -493,6 +572,7 @@ def main():
 
     n_processed = 0
     n_skipped = 0
+    t_start = time.time()
 
     for idx, sample in iterator:
         # For DataFrames, sample is the row; for HF datasets, sample is the dict
@@ -506,25 +586,71 @@ def main():
 
         if skip_existing and out_path.exists():
             n_skipped += 1
+            saver.record_sample(filename_base, status="skipped")
             continue
 
         try:
             # Load raw input
             raw_input = load_raw_input(args.dataset, row, dataset_info)
 
+            # --- Save original input ---
+            if modality == "vision":
+                saver.save_image(raw_input, filename_base, subdir="inputs/original")
+            else:
+                saver.save_audio(
+                    raw_input,
+                    sr=16000,
+                    filename=filename_base,
+                    subdir="inputs/original",
+                )
+
             # Apply frequency intervention
             filtered_input = apply_intervention(
                 raw_input, intervention_type, intervention_params, modality
             )
+
+            # --- Save filtered input ---
+            if is_spectrogram:
+                # Spectrogram bridge: filtered_input is a (3,224,224) image
+                saver.save_image(
+                    filtered_input, filename_base, subdir="inputs/filtered"
+                )
+            elif modality == "vision":
+                saver.save_image(
+                    filtered_input, filename_base, subdir="inputs/filtered"
+                )
+                # Save frequency domain visualizations (original)
+                saver.save_freq_magnitude(raw_input, f"{filename_base}_original")
+                saver.save_freq_phase(raw_input, f"{filename_base}_original")
+                # Save frequency domain visualizations (filtered)
+                saver.save_freq_magnitude(filtered_input, f"{filename_base}_filtered")
+                saver.save_freq_phase(filtered_input, f"{filename_base}_filtered")
+                # Save side-by-side comparison
+                saver.save_comparison(raw_input, filtered_input, filename_base)
+            else:
+                saver.save_audio(
+                    filtered_input,
+                    sr=16000,
+                    filename=filename_base,
+                    subdir="inputs/filtered",
+                )
+                # Save audio STFT visualizations
+                saver.save_audio_stft_magnitude(
+                    raw_input, sr=16000, filename=f"{filename_base}_original"
+                )
+                saver.save_audio_stft_magnitude(
+                    filtered_input, sr=16000, filename=f"{filename_base}_filtered"
+                )
 
             # Encode through model
             embedding = encode(
                 model, filtered_input, args.model, intervention_type, device=args.device
             )
 
-            # Save
+            # Save embedding
             torch.save(embedding, out_path)
             n_processed += 1
+            saver.record_sample(filename_base, status="ok")
 
             if n_processed % 50 == 0:
                 print(
@@ -534,9 +660,29 @@ def main():
 
         except Exception as e:
             print(f"  ERROR processing {filename_base}: {e}")
+            saver.record_sample(filename_base, status="error", error_msg=str(e))
             continue
 
+    elapsed = time.time() - t_start
+
+    # --- Save tracking artifacts ---
+    saver.save_manifest()
+    saver.save_run_summary(
+        n_total=n_processed + n_skipped + len(saver._errors),
+        elapsed=elapsed,
+        extra={"intervention": args.intervention, "model": args.model},
+    )
+    saver.save_error_log()
+
+    # Update metadata with final counts
+    ctx.add("n_processed", n_processed)
+    ctx.add("n_skipped", n_skipped)
+    ctx.add("n_errors", len(saver._errors))
+    ctx.add("elapsed_seconds", round(elapsed, 2))
+    ctx.save()
+
     print(f"\nDone. Processed {n_processed}, skipped {n_skipped}. Output: {out_dir}")
+    print(f"  Elapsed: {elapsed:.1f}s")
 
 
 if __name__ == "__main__":

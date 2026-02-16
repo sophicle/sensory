@@ -24,6 +24,7 @@ Usage:
 import argparse
 import re
 import math
+import time
 from pathlib import Path
 
 import torch
@@ -32,6 +33,7 @@ import pandas as pd
 
 from src.utils.align import load_pt_embeddings
 from src.utils.metrics import AlignmentMetrics, bootstrap_alignment, remove_outliers
+from src.tracking import RunContext
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +423,18 @@ def main():
     dataset = infer_dataset(str(filtered_root))
     results = []
 
+    # --- Tracking setup ---
+    out_path = Path(args.output)
+    ctx = RunContext(output_dir=out_path.parent, cli_args=args)
+    ctx.capture()
+    ctx.add("device", device)
+    ctx.add("dataset", dataset)
+    ctx.save()
+    print(f"  Saved run_metadata.json to {out_path.parent}")
+
+    t_start = time.time()
+    n_errors = 0
+
     # Discover LLM subdirectories
     llm_subdirs = sorted(
         [d for d in llm_root.iterdir() if d.is_dir() and d.name != "alignment"]
@@ -464,6 +478,7 @@ def main():
                 )
             except Exception as e:
                 print(f"  ERROR: {e}")
+                n_errors += 1
                 continue
 
             if not rows:
@@ -496,10 +511,18 @@ def main():
                     f"[{s['ci_low']:.4f}, {s['ci_high']:.4f}]"
                 )
 
+    elapsed = time.time() - t_start
+
     # Save results
     if results:
-        out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Add hyperparameters to each row for full reproducibility
+        for row in results:
+            row["k"] = args.k
+            row["bootstrap_n"] = args.bootstrap_n
+            row["bootstrap_ci"] = args.bootstrap_ci
+            row["outlier_q"] = args.outlier_q
 
         # Order columns
         col_order = [
@@ -517,6 +540,10 @@ def main():
             "ci_high",
             "bootstrap_std",
             "n_samples",
+            "k",
+            "bootstrap_n",
+            "bootstrap_ci",
+            "outlier_q",
         ]
         df = pd.DataFrame(results)
         # Reorder, keeping any extra columns at the end
@@ -529,7 +556,16 @@ def main():
     else:
         print("\nNo results to save.")
 
-    print("Done.")
+    # --- Save final tracking metadata ---
+    ctx.add("n_result_rows", len(results))
+    ctx.add("n_errors", n_errors)
+    ctx.add("n_llm_subdirs", len(llm_subdirs))
+    ctx.add("n_filtered_subdirs", len(filtered_subdirs))
+    ctx.add("total_pairs", total_pairs)
+    ctx.add("elapsed_seconds", round(elapsed, 2))
+    ctx.save()
+
+    print(f"Done. Elapsed: {elapsed:.1f}s")
 
 
 if __name__ == "__main__":

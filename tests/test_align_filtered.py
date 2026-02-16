@@ -447,7 +447,7 @@ class TestFullPipeline:
         assert output_csv.exists()
         df = pd.read_csv(output_csv)
 
-        # Check expected columns
+        # Check expected columns (including hyperparameters)
         expected_cols = {
             "llm_model",
             "prompt_type",
@@ -463,6 +463,10 @@ class TestFullPipeline:
             "ci_high",
             "bootstrap_std",
             "n_samples",
+            "k",
+            "bootstrap_n",
+            "bootstrap_ci",
+            "outlier_q",
         }
         assert expected_cols.issubset(set(df.columns)), (
             f"Missing columns: {expected_cols - set(df.columns)}"
@@ -473,6 +477,60 @@ class TestFullPipeline:
 
         # All scores should be finite numbers
         assert df["score"].notna().all()
+
+        # Verify hyperparameters are correct in every row
+        assert (df["k"] == 5).all()
+        assert (df["bootstrap_n"] == 10).all()
+        assert (df["bootstrap_ci"] == 0.95).all()
+        assert (df["outlier_q"] == 0.95).all()
+
+    def test_metadata_saved(self, synthetic_dirs_multi_llm):
+        """Verify run_metadata.json is created alongside CSV output."""
+        from run_align_filtered import main
+        import sys
+        import json
+
+        dirs = synthetic_dirs_multi_llm
+        output_csv = dirs["tmp_path"] / "results_meta" / "test_alignment.csv"
+
+        test_args = [
+            "run_align_filtered.py",
+            "--llm_run_dir",
+            str(dirs["llm_root"]),
+            "--filtered_dir",
+            str(dirs["filtered_root"]),
+            "--output",
+            str(output_csv),
+            "--k",
+            "5",
+            "--bootstrap_n",
+            "10",
+            "--device",
+            "cpu",
+        ]
+
+        original_argv = sys.argv
+        try:
+            sys.argv = test_args
+            main()
+        finally:
+            sys.argv = original_argv
+
+        # Verify metadata file exists
+        metadata_path = output_csv.parent / "run_metadata.json"
+        assert metadata_path.exists()
+
+        with open(metadata_path) as f:
+            meta = json.load(f)
+
+        # Check key metadata fields
+        assert "timestamp" in meta
+        assert "git_hash" in meta
+        assert "cli_args" in meta
+        assert meta["device"] == "cpu"
+        assert "elapsed_seconds" in meta
+        assert meta["n_result_rows"] == 12
+        assert meta["n_errors"] == 0
 
     def test_csv_output_all_layers(self, synthetic_dirs):
         """Run with --all_layers and verify per-layer rows."""

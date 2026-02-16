@@ -26,6 +26,7 @@ Usage:
 """
 
 import argparse
+import time
 from pathlib import Path
 
 import torch
@@ -34,6 +35,7 @@ import pandas as pd
 
 from src.utils.align import load_pt_embeddings
 from src.utils.metrics import AlignmentMetrics, bootstrap_alignment, remove_outliers
+from src.tracking import RunContext
 
 # Import processing helpers from run_align_filtered
 from run_align_filtered import (
@@ -249,7 +251,17 @@ def main():
     llm_path = Path(args.llm_dir)
 
     results = []
-    llm_model, prompt_type = "", ""
+
+    # --- Tracking setup ---
+    out_path = Path(args.output)
+    ctx = RunContext(output_dir=out_path.parent, cli_args=args)
+    ctx.capture()
+    ctx.add("device", device)
+    ctx.save()
+    print(f"  Saved run_metadata.json to {out_path.parent}")
+
+    t_start = time.time()
+    n_errors = 0
 
     # Parse LLM dirname for metadata
     llm_model, prompt_type = parse_llm_dirname(llm_path.name)
@@ -349,10 +361,18 @@ def main():
             r.update(base_meta)
         results.extend(rows)
 
+    elapsed = time.time() - t_start
+
     # Save
     if results:
-        out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Add hyperparameters to each row for full reproducibility
+        for row in results:
+            row["k"] = args.k
+            row["bootstrap_n"] = args.bootstrap_n
+            row["bootstrap_ci"] = args.bootstrap_ci
+            row["outlier_q"] = args.outlier_q
 
         col_order = [
             "pair",
@@ -368,6 +388,10 @@ def main():
             "ci_high",
             "bootstrap_std",
             "n_samples",
+            "k",
+            "bootstrap_n",
+            "bootstrap_ci",
+            "outlier_q",
         ]
         df = pd.DataFrame(results)
         existing_cols = [c for c in col_order if c in df.columns]
@@ -379,7 +403,14 @@ def main():
     else:
         print("\nNo results to save.")
 
-    print("Done.")
+    # --- Save final tracking metadata ---
+    ctx.add("n_result_rows", len(results))
+    ctx.add("n_errors", n_errors)
+    ctx.add("n_spectrogram_dirs", len(spec_dirs))
+    ctx.add("elapsed_seconds", round(elapsed, 2))
+    ctx.save()
+
+    print(f"Done. Elapsed: {elapsed:.1f}s")
 
 
 if __name__ == "__main__":
