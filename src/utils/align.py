@@ -1,5 +1,5 @@
 """
-Compute alignment from a list of sensory encoder models to all language model runs 
+Compute alignment from a list of sensory encoder models to all language model runs
 in run_id, evaluating only on keys that are shared among all models in that subdir.
 """
 
@@ -13,10 +13,14 @@ import torch.nn.functional as F
 
 logger = logging.getLogger(__name__)
 
-def prepare_features(x, q=0.95, exact=False):
-    """Remove outliers then move to GPU."""
+
+def prepare_features(x, q=0.95, exact=False, device=None):
+    """Remove outliers then move to the target device."""
+    if device is None:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
     x = metrics.remove_outliers(x.float(), q=q, exact=exact)
-    return x.cuda()
+    return x.to(device)
+
 
 def load_pt_embeddings(folder, restrict=None):
     out = {}
@@ -24,8 +28,9 @@ def load_pt_embeddings(folder, restrict=None):
         key = f.stem.replace(".wav", "")
         if restrict and key not in restrict:
             continue
-        out[key] = torch.load(f).float()
+        out[key] = torch.load(f, map_location="cpu").float()
     return out
+
 
 def pair(dict1, dict2):
     keys = set(dict1) & set(dict2)
@@ -44,14 +49,16 @@ def compute_alignment(
     topk=10,
     restrict_to_keys=None,
 ):
-    """ 
-    model1_dir : sensory encoder (embeddings ≈ (1, T?, D)) 
-    model2_dir : language model (embeddings ≈ (1, L, T?, D)) 
+    """
+    model1_dir : sensory encoder (embeddings ≈ (1, T?, D))
+    model2_dir : language model (embeddings ≈ (1, L, T?, D))
     """
     m1_dict = load_pt_embeddings(model1_dir, restrict_to_keys)
     m2_dict = load_pt_embeddings(model2_dir, restrict_to_keys)
-    print(f"Sensory Encoder loaded {len(m1_dict)} embeddings from {model1_dir}"
-          f" and LLM loaded {len(m2_dict)} embeddings from {model2_dir}")
+    print(
+        f"Sensory Encoder loaded {len(m1_dict)} embeddings from {model1_dir}"
+        f" and LLM loaded {len(m2_dict)} embeddings from {model2_dir}"
+    )
 
     # sensory encoder
     for k, v in m1_dict.items():
@@ -71,9 +78,8 @@ def compute_alignment(
     m1_raw, m2_raw = m1_raw.squeeze(1), m2_raw.squeeze(1)
     assert len(m1_dict) > 1 and len(m2_dict) > 1, "Need N>1 before stacking!"
 
-   
-    x = prepare_features(m1_raw, exact=precise)         # (N, D)
-    y_all = prepare_features(m2_raw, exact=precise)     # (N, L, D)
+    x = prepare_features(m1_raw, exact=precise)  # (N, D)
+    y_all = prepare_features(m2_raw, exact=precise)  # (N, L, D)
 
     rows = []
     kwargs = {"topk": topk} if "knn" in metric else {}
@@ -82,9 +88,7 @@ def compute_alignment(
     for layer in range(y_all.shape[1]):
         y = F.normalize(y_all[:, layer, :], p=2, dim=-1)
         if metric == "mutual_knn":
-            score = metrics.AlignmentMetrics.mutual_knn(
-                x, y, **kwargs
-            )
+            score = metrics.AlignmentMetrics.mutual_knn(x, y, **kwargs)
             rows.append({"layer": layer, "score": score, "metric": metric})
         else:
             score = metrics.AlignmentMetrics.measure(metric, x, y, **kwargs)
@@ -93,9 +97,7 @@ def compute_alignment(
     # mean layer
     y_mean = F.normalize(y_all.mean(dim=1), p=2, dim=-1)
     if metric == "mutual_knn":
-        score = metrics.AlignmentMetrics.mutual_knn(
-            x, y_mean, **kwargs
-        )
+        score = metrics.AlignmentMetrics.mutual_knn(x, y_mean, **kwargs)
         rows.append({"layer": "mean", "score": score, "metric": metric})
     else:
         score = metrics.AlignmentMetrics.measure(metric, x, y_mean, **kwargs)
@@ -103,21 +105,35 @@ def compute_alignment(
 
     return rows
 
+
 # main
 def main():
     p = argparse.ArgumentParser("Layer-wise alignment")
-    p.add_argument("--run_id",   required=True,
-                   help="Folder under runs/ containing the candidate language models")
-    p.add_argument("--datasets", nargs="+", required=True,
-                   help="Dataset to compare, uses sensory encoders in *_sensory_encoders")
-    p.add_argument("--metric",   default="mutual_knn",
-                   help="Alignment metric to use (default: mutual_knn)")
-    p.add_argument("--all_layers", action="store_true",
-                   help="If set, include all layers (default: only mean layer)")
+    p.add_argument(
+        "--run_id",
+        required=True,
+        help="Folder under runs/ containing the candidate language models",
+    )
+    p.add_argument(
+        "--datasets",
+        nargs="+",
+        required=True,
+        help="Dataset to compare, uses sensory encoders in *_sensory_encoders",
+    )
+    p.add_argument(
+        "--metric",
+        default="mutual_knn",
+        help="Alignment metric to use (default: mutual_knn)",
+    )
+    p.add_argument(
+        "--all_layers",
+        action="store_true",
+        help="If set, include all layers (default: only mean layer)",
+    )
     args = p.parse_args()
 
-    runs_root     = Path("runs")
-    lm_root       = runs_root / args.run_id
+    runs_root = Path("runs")
+    lm_root = runs_root / args.run_id
     alignment_dir = lm_root / "alignment"
     alignment_dir.mkdir(parents=True, exist_ok=True)
 
@@ -133,17 +149,16 @@ def main():
         raise RuntimeError("No sensory encoders found.")
 
     # language model dirs
-    lm_dirs = [d for d in lm_root.iterdir()
-               if d.is_dir() and d.name != "alignment"]
+    lm_dirs = [d for d in lm_root.iterdir() if d.is_dir() and d.name != "alignment"]
 
     rows = []
     for se in se_dirs:
         for lm in lm_dirs:
             logger.info(f"-> sensory_encoder={se.name}  vs  language_model={lm.name}")
             try:
-                result = compute_alignment(se, lm,
-                                           metric=args.metric,
-                                           restrict_to_keys=None)
+                result = compute_alignment(
+                    se, lm, metric=args.metric, restrict_to_keys=None
+                )
 
                 if not args.all_layers:
                     result = [r for r in result if r["layer"] == "mean"]
@@ -153,8 +168,7 @@ def main():
                 rows.extend(result)
 
                 best = max(result, key=lambda r: r["score"])
-                logger.info(f"   best layer={best['layer']} "
-                            f"score={best['score']:.4f}")
+                logger.info(f"   best layer={best['layer']} score={best['score']:.4f}")
             except Exception as e:
                 logger.warning(f"   failed: {e}")
 
@@ -164,6 +178,7 @@ def main():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s - %(levelname)s - %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
+    )
     main()

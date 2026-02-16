@@ -77,6 +77,18 @@ def build_commands(args):
     """
     commands = []
 
+    # Baseline verification (G2): run original alignment to confirm reproduction
+    if not args.skip_align:
+        commands.append(
+            (
+                "Baseline Alignment Verification",
+                "python run_align.py "
+                "--run_id wit_imagine "
+                "--datasets wit "
+                "--metric mutual_knn",
+            )
+        )
+
     # Phase 2: Filtered embedding extraction
     if not args.skip_embed:
         commands.append(
@@ -109,28 +121,37 @@ def build_commands(args):
 
     # Phase 5: Three-way spectrogram bridge alignment
     if not args.skip_align:
-        # Try each known LLM subdir
+        # B6 fix: per-LLM output files to avoid overwriting
+        # G4 fix: use parent dir with --include_filtered for band-filtered spectrograms
         for llm_sub in DEFAULT_LLM_SUBDIRS:
             llm_path = Path("runs/audiocaps_imagine") / llm_sub
+            # Derive a safe filename suffix from the LLM subdir name
+            safe_suffix = llm_sub.lower().replace("/", "_")
             commands.append(
                 (
                     f"Triangle Alignment ({llm_sub})",
                     f"python run_align_triangle.py "
                     f"--beats_dir runs/audiocaps_sensory_encoders/BEATs_iter3 "
-                    f"--spectrogram_dir runs/audiocaps_spectrogram_bridge/dinov2-base_spectrogram "
+                    f"--spectrogram_dir runs/audiocaps_spectrogram_bridge "
                     f"--llm_dir {llm_path} "
-                    f"--output results/triangle_alignment.csv",
+                    f"--output results/triangle_alignment_{safe_suffix}.csv "
+                    f"--include_filtered",
                 )
             )
 
     # Phase 4: Visualization
+    # Use the first triangle CSV as the primary input; the plot script handles
+    # multiple CSVs if needed.
+    triangle_csv = "results/triangle_alignment_{}.csv".format(
+        DEFAULT_LLM_SUBDIRS[0].lower().replace("/", "_")
+    )
     commands.append(
         (
             "Figure Generation",
             "python scripts/plot_results.py "
             "--input results/ "
             "--output figures/ "
-            "--triangle results/triangle_alignment.csv "
+            f"--triangle {triangle_csv} "
             "--summary_output results/summary_statistics.csv",
         )
     )

@@ -16,6 +16,8 @@ echo "=== Starting filtered embedding extraction ==="
 # ---------------------------------------------------------------------------
 # E1: Image frequency-band sweep (DINOv2 on WiT)
 # ---------------------------------------------------------------------------
+# NOTE: Cutoff 1.0 (image) is omitted because it is equivalent to "original"
+# (no frequencies removed). The "original" condition is generated separately below.
 echo "--- E1: Image lowpass/highpass sweep ---"
 for CUTOFF in 0.05 0.10 0.20 0.35 0.50 0.70; do
     python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
@@ -27,6 +29,8 @@ done
 # ---------------------------------------------------------------------------
 # E1: Audio frequency-band sweep (BEATs on AudioCaps)
 # ---------------------------------------------------------------------------
+# NOTE: Cutoff 16000hz (audio Nyquist at 16kHz SR) is omitted because it is
+# equivalent to "original" (no frequencies removed).
 echo "--- E1: Audio lowpass/highpass sweep ---"
 for CUTOFF_HZ in 500 1000 2000 4000 8000; do
     python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \

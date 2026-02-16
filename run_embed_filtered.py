@@ -587,11 +587,7 @@ def main():
     t_start = time.time()
 
     for idx, sample in iterator:
-        # For DataFrames, sample is the row; for HF datasets, sample is the dict
-        if args.dataset == "wit":
-            row = sample
-        else:
-            row = sample
+        row = sample
 
         filename_base = get_filename_base(args.dataset, idx, row)
         out_path = out_dir / f"{filename_base}.pt"

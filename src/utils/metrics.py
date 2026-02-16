@@ -7,14 +7,19 @@ import torchaudio.functional as TAF
 import numpy as np
 from sklearn.cross_decomposition import CCA
 
+import warnings as _warnings
+
 try:
     import pymp
 
     pymp_available = True
 except ImportError:
     pymp_available = False
-    print(
-        "Please install the pymp library using `pip install pymp` to speed up non-batched metrics"
+    _warnings.warn(
+        "pymp not installed — non-batched metrics will run single-threaded. "
+        "Install with `pip install pymp-pypi` to speed them up.",
+        ImportWarning,
+        stacklevel=2,
     )
 
 

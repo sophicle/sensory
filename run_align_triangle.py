@@ -29,7 +29,6 @@ import argparse
 import time
 from pathlib import Path
 
-import yaml
 import torch
 import torch.nn.functional as F
 import pandas as pd
@@ -38,23 +37,13 @@ from src.utils.align import load_pt_embeddings
 from src.utils.metrics import AlignmentMetrics, bootstrap_alignment, remove_outliers
 from src.tracking import RunContext
 
-
-def _load_config_defaults(config_path):
-    """Load YAML config and return the 'defaults' section, or empty dict."""
-    try:
-        with open(config_path) as f:
-            cfg = yaml.safe_load(f) or {}
-        return cfg.get("defaults", {})
-    except Exception:
-        return {}
-
-
-# Import processing helpers from run_align_filtered
-from run_align_filtered import (
-    process_sensory_embeddings,
-    process_llm_embeddings,
+# Import shared helpers from canonical location
+from src.utils.alignment_helpers import (
+    load_config_defaults as _load_config_defaults,
     parse_filtered_dirname,
     parse_llm_dirname,
+    process_sensory_embeddings,
+    process_llm_embeddings,
 )
 
 
@@ -162,13 +151,30 @@ def align_pair(
     bootstrap_ci=0.95,
     outlier_q=0.95,
     device="cpu",
+    restrict_keys=None,
 ):
     """
     Align two embedding dicts, pairing by common keys.
 
+    Args:
+        dict_a: Dict mapping sample keys to tensors.
+        dict_b: Dict mapping sample keys to tensors.
+        pair_name: Label for the pair (e.g. "beats_llm").
+        layer: Layer label for the output rows.
+        k: k for mutual-kNN.
+        bootstrap_n: Bootstrap resamples.
+        bootstrap_ci: CI width.
+        outlier_q: Outlier clamping quantile.
+        device: Torch device.
+        restrict_keys: If provided, restrict to these keys (for three-way intersection).
+
     Returns list of row dicts annotated with pair name and layer.
     """
-    common_keys = sorted(set(dict_a) & set(dict_b))
+    if restrict_keys is not None:
+        common_keys = sorted(set(dict_a) & set(dict_b) & set(restrict_keys))
+    else:
+        common_keys = sorted(set(dict_a) & set(dict_b))
+
     if len(common_keys) < 10:
         return []
 
@@ -295,6 +301,13 @@ def main():
     spec_path = Path(args.spectrogram_dir)
     llm_path = Path(args.llm_dir)
 
+    # --- Input directory validation (M4) ---
+    for label, p in [("beats_dir", beats_path), ("llm_dir", llm_path)]:
+        if not p.is_dir():
+            raise FileNotFoundError(f"{label} not found: {p}")
+    if not spec_path.is_dir():
+        raise FileNotFoundError(f"spectrogram_dir not found: {spec_path}")
+
     results = []
 
     # --- Tracking setup ---
@@ -348,6 +361,17 @@ def main():
             continue
         print(f"  Loaded {len(spec_emb)} spectrogram embeddings.")
 
+        # --- G3: Three-way key intersection ---
+        # Compute the intersection of all three embedding dicts so every pair
+        # uses exactly the same samples for comparability.
+        three_way_keys = sorted(set(beats_emb) & set(spec_emb) & set(llm_emb_mean))
+        if len(three_way_keys) < 10:
+            print(
+                f"  SKIPPED (only {len(three_way_keys)} common keys across all three)"
+            )
+            continue
+        print(f"  Three-way key intersection: {len(three_way_keys)} samples.")
+
         base_meta = {
             "llm_model": llm_model,
             "prompt_type": prompt_type,
@@ -356,7 +380,7 @@ def main():
             "intervention_param": intervention_param,
         }
 
-        # Pair 1: BEATs ↔ LLM
+        # Pair 1: BEATs <-> LLM
         print("  Computing BEATs <-> LLM alignment...")
         rows = align_pair(
             beats_emb,
@@ -368,12 +392,13 @@ def main():
             bootstrap_ci=args.bootstrap_ci,
             outlier_q=args.outlier_q,
             device=device,
+            restrict_keys=three_way_keys,
         )
         for r in rows:
             r.update(base_meta)
         results.extend(rows)
 
-        # Pair 2: Spectrogram-DINOv2 ↔ LLM
+        # Pair 2: Spectrogram-DINOv2 <-> LLM
         print("  Computing Spectrogram-DINOv2 <-> LLM alignment...")
         rows = align_pair(
             spec_emb,
@@ -385,12 +410,13 @@ def main():
             bootstrap_ci=args.bootstrap_ci,
             outlier_q=args.outlier_q,
             device=device,
+            restrict_keys=three_way_keys,
         )
         for r in rows:
             r.update(base_meta)
         results.extend(rows)
 
-        # Pair 3: BEATs ↔ Spectrogram-DINOv2
+        # Pair 3: BEATs <-> Spectrogram-DINOv2
         print("  Computing BEATs <-> Spectrogram-DINOv2 alignment...")
         rows = align_pair(
             beats_emb,
@@ -402,6 +428,7 @@ def main():
             bootstrap_ci=args.bootstrap_ci,
             outlier_q=args.outlier_q,
             device=device,
+            restrict_keys=three_way_keys,
         )
         for r in rows:
             r.update(base_meta)

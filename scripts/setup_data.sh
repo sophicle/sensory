@@ -61,6 +61,17 @@ if [ "$N_WAV" -eq 0 ]; then
     echo "  Files should be named: {youtube_id}_{start_time}.wav"
 fi
 
+# Generate shard CSVs (required by src/datasets/loaders.py)
+if [ -f "downloads/audiocaps_data/test.csv" ]; then
+    echo "  Generating AudioCaps shard CSVs..."
+    python src/datasets/shard_audiocaps.py || {
+        echo "  WARNING: Shard generation failed. You may need to run it manually:"
+        echo "    python src/datasets/shard_audiocaps.py"
+    }
+else
+    echo "  Skipping shard generation (test.csv not found)."
+fi
+
 # 3. WiT dataset (HuggingFace)
 echo ""
 echo "[3/4] WiT dataset (via HuggingFace)..."
