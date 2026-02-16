@@ -1,0 +1,163 @@
+"""
+Tests for run_experiments.py — master experiment orchestrator.
+
+Tests the command building, prerequisite checking, and dry-run logic.
+Does not test actual subprocess execution (would require models/data).
+"""
+
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import run_experiments
+
+
+# ---------------------------------------------------------------------------
+# Tests: check_prerequisites
+# ---------------------------------------------------------------------------
+
+
+class TestCheckPrerequisites:
+    def test_all_present(self, tmp_path):
+        dirs = [str(tmp_path / "a"), str(tmp_path / "b")]
+        (tmp_path / "a").mkdir()
+        (tmp_path / "b").mkdir()
+        missing = run_experiments.check_prerequisites(dirs)
+        assert missing == []
+
+    def test_some_missing(self, tmp_path):
+        dirs = [str(tmp_path / "a"), str(tmp_path / "b")]
+        (tmp_path / "a").mkdir()
+        # b does not exist
+        missing = run_experiments.check_prerequisites(dirs)
+        assert len(missing) == 1
+        assert str(tmp_path / "b") in missing
+
+    def test_all_missing(self, tmp_path):
+        dirs = [str(tmp_path / "x"), str(tmp_path / "y")]
+        missing = run_experiments.check_prerequisites(dirs)
+        assert len(missing) == 2
+
+    def test_empty_list(self):
+        missing = run_experiments.check_prerequisites([])
+        assert missing == []
+
+
+# ---------------------------------------------------------------------------
+# Tests: build_commands
+# ---------------------------------------------------------------------------
+
+
+class TestBuildCommands:
+    def _make_args(self, **kwargs):
+        """Create a namespace mimicking parsed CLI args."""
+        defaults = {
+            "dry_run": False,
+            "skip_embed": False,
+            "skip_align": False,
+            "skip_prereq_check": False,
+        }
+        defaults.update(kwargs)
+        return type("Args", (), defaults)()
+
+    def test_full_pipeline_commands(self):
+        args = self._make_args()
+        commands = run_experiments.build_commands(args)
+        names = [name for name, _ in commands]
+
+        # Should have: embed, vision align, audio align, 2 triangle, figures
+        assert "Filtered Embedding Extraction" in names
+        assert "Vision Alignment Computation" in names
+        assert "Audio Alignment Computation" in names
+        assert "Figure Generation" in names
+        # At least one triangle alignment
+        assert any("Triangle" in n for n in names)
+
+    def test_skip_embed(self):
+        args = self._make_args(skip_embed=True)
+        commands = run_experiments.build_commands(args)
+        names = [name for name, _ in commands]
+        assert "Filtered Embedding Extraction" not in names
+        # Alignment should still be present
+        assert "Vision Alignment Computation" in names
+
+    def test_skip_align(self):
+        args = self._make_args(skip_align=True)
+        commands = run_experiments.build_commands(args)
+        names = [name for name, _ in commands]
+        assert "Vision Alignment Computation" not in names
+        assert "Audio Alignment Computation" not in names
+        assert not any("Triangle" in n for n in names)
+        # Embed and figures should still be present
+        assert "Filtered Embedding Extraction" in names
+        assert "Figure Generation" in names
+
+    def test_skip_both(self):
+        args = self._make_args(skip_embed=True, skip_align=True)
+        commands = run_experiments.build_commands(args)
+        names = [name for name, _ in commands]
+        # Only figures
+        assert names == ["Figure Generation"]
+
+    def test_commands_are_strings(self):
+        args = self._make_args()
+        commands = run_experiments.build_commands(args)
+        for name, cmd in commands:
+            assert isinstance(name, str)
+            assert isinstance(cmd, str)
+            assert len(cmd) > 0
+
+    def test_embed_command_uses_bash_script(self):
+        args = self._make_args()
+        commands = run_experiments.build_commands(args)
+        embed_cmds = [(n, c) for n, c in commands if "Embedding" in n]
+        assert len(embed_cmds) == 1
+        assert "run_all_filtered_embeddings.sh" in embed_cmds[0][1]
+
+    def test_alignment_commands_have_output_flags(self):
+        args = self._make_args()
+        commands = run_experiments.build_commands(args)
+        for name, cmd in commands:
+            if "Alignment Computation" in name:
+                assert "--output" in cmd
+                assert "results/" in cmd
+
+
+# ---------------------------------------------------------------------------
+# Tests: run_command
+# ---------------------------------------------------------------------------
+
+
+class TestRunCommand:
+    def test_dry_run_returns_true(self):
+        result = run_experiments.run_command("test", "echo hello", dry_run=True)
+        assert result is True
+
+    def test_successful_command(self):
+        result = run_experiments.run_command("test", "true", dry_run=False)
+        assert result is True
+
+    def test_failed_command(self):
+        result = run_experiments.run_command("test", "false", dry_run=False)
+        assert result is False
+
+
+# ---------------------------------------------------------------------------
+# Tests: Pipeline constants
+# ---------------------------------------------------------------------------
+
+
+class TestConstants:
+    def test_required_dirs_are_strings(self):
+        for d in run_experiments.REQUIRED_BASELINE_DIRS:
+            assert isinstance(d, str)
+            assert len(d) > 0
+
+    def test_llm_subdirs_are_strings(self):
+        for d in run_experiments.DEFAULT_LLM_SUBDIRS:
+            assert isinstance(d, str)
+            assert "tokens" in d
