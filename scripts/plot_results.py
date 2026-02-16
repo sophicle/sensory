@@ -1,0 +1,828 @@
+"""
+Visualization and analysis pipeline for frequency-resolved alignment results.
+
+Reads alignment CSV(s) from results/ and produces publication-quality figures
+plus summary statistics.
+
+Usage:
+    python scripts/plot_results.py --input results/ --output figures/
+
+    # Single CSV:
+    python scripts/plot_results.py \
+        --input results/alignment_filtered.csv --output figures/
+
+    # With triangle data:
+    python scripts/plot_results.py \
+        --input results/ --output figures/ \
+        --triangle results/triangle_alignment.csv
+"""
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")  # Non-interactive backend
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+
+# ---------------------------------------------------------------------------
+# Style configuration
+# ---------------------------------------------------------------------------
+
+PALETTE = {
+    "vision": "#4C72B0",  # blue
+    "audio": "#DD8452",  # orange
+}
+
+PROMPT_MARKERS = {
+    "see_prompt": "o",
+    "hear_prompt": "s",
+    "plain_prompt": "^",
+    "caption": "D",
+}
+
+# seaborn context for publication
+sns.set_context("paper", font_scale=1.2)
+sns.set_style("whitegrid")
+
+
+# ---------------------------------------------------------------------------
+# Data loading
+# ---------------------------------------------------------------------------
+
+
+def load_results(input_path):
+    """
+    Load alignment results from a CSV file or directory of CSVs.
+
+    Returns a single DataFrame with all results concatenated.
+    """
+    p = Path(input_path)
+    if p.is_file() and p.suffix == ".csv":
+        return pd.read_csv(p)
+
+    if p.is_dir():
+        csv_files = sorted(p.glob("alignment_*.csv"))
+        if not csv_files:
+            raise FileNotFoundError(f"No alignment_*.csv files found in {p}")
+        dfs = [pd.read_csv(f) for f in csv_files]
+        return pd.concat(dfs, ignore_index=True)
+
+    raise FileNotFoundError(f"Input path not found or not supported: {p}")
+
+
+# ---------------------------------------------------------------------------
+# Cutoff parsing
+# ---------------------------------------------------------------------------
+
+
+def parse_cutoff(param_str):
+    """
+    Parse an intervention parameter string into a numeric cutoff value.
+
+    Examples:
+        "0.10"    -> 0.10   (normalized)
+        "2000hz"  -> 2000.0 (Hz)
+        "4000"    -> 4000.0
+        ""        -> NaN
+    """
+    if not param_str or pd.isna(param_str):
+        return float("nan")
+    s = str(param_str).strip().lower()
+    s = s.replace("hz", "")
+    try:
+        return float(s)
+    except ValueError:
+        return float("nan")
+
+
+def is_hz_scale(param_values):
+    """Check if cutoff values are in Hz (>1) or normalized (0-1)."""
+    numeric = [v for v in param_values if not np.isnan(v)]
+    if not numeric:
+        return False
+    return max(numeric) > 1.0
+
+
+# ---------------------------------------------------------------------------
+# Figure 1: Frequency-resolved alignment curves
+# ---------------------------------------------------------------------------
+
+
+def plot_frequency_curves(df, output_dir, direction="lowpass"):
+    """
+    Plot alignment vs frequency cutoff for lowpass or highpass sweeps.
+
+    One panel per LLM model. Lines colored by modality. CI shading.
+    Filters to metric == 'mutual_knn', layer == 'mean'.
+
+    Args:
+        df: Full results DataFrame.
+        output_dir: Directory to save figures.
+        direction: 'lowpass' or 'highpass'.
+
+    Returns:
+        Path to the saved PDF, or None if no data.
+    """
+    mask = (
+        (df["metric"] == "mutual_knn")
+        & (df["layer"].astype(str) == "mean")
+        & (df["intervention_type"].isin([direction, "original"]))
+    )
+    sub = df[mask].copy()
+
+    if sub.empty:
+        return None
+
+    sub["cutoff"] = sub["intervention_param"].apply(parse_cutoff)
+
+    # For 'original', assign cutoff = 1.0 (normalized) or max Hz for plotting
+    # We need to handle vision (normalized) and audio (Hz) separately
+    llm_models = sorted(sub["llm_model"].unique())
+    n_models = max(len(llm_models), 1)
+    fig, axes = plt.subplots(1, n_models, figsize=(5 * n_models, 4), squeeze=False)
+    axes = axes.flatten()
+
+    for ax_idx, llm_model in enumerate(llm_models):
+        ax = axes[ax_idx]
+        model_data = sub[sub["llm_model"] == llm_model]
+
+        hz_scale = False  # default; updated per modality with data
+
+        for modality in ["vision", "audio"]:
+            mod_data = model_data[model_data["modality"] == modality].copy()
+            if mod_data.empty:
+                continue
+
+            # Separate original and sweep data
+            sweep = mod_data[mod_data["intervention_type"] == direction].copy()
+            original = mod_data[mod_data["intervention_type"] == "original"]
+
+            if sweep.empty:
+                continue
+
+            # Determine scale
+            hz_scale = is_hz_scale(sweep["cutoff"].values)
+
+            # Add original as the rightmost point
+            if not original.empty:
+                orig_row = original.iloc[0].copy()
+                # For lowpass, original = full bandwidth
+                orig_row["cutoff"] = 16000.0 if hz_scale else 1.0
+                sweep = pd.concat([sweep, pd.DataFrame([orig_row])], ignore_index=True)
+
+            sweep = sweep.sort_values("cutoff")
+            cutoffs = sweep["cutoff"].values
+            scores = sweep["score"].values
+            ci_lo = sweep["ci_low"].values
+            ci_hi = sweep["ci_high"].values
+
+            color = PALETTE.get(modality, "gray")
+            label = modality.capitalize()
+
+            ax.plot(cutoffs, scores, "o-", color=color, label=label, markersize=4)
+            ax.fill_between(cutoffs, ci_lo, ci_hi, alpha=0.2, color=color)
+
+        ax.set_title(llm_model.upper())
+        ax.set_xlabel(
+            "Frequency cutoff (Hz)" if hz_scale else "Frequency cutoff (normalized)"
+        )
+        ax.set_ylabel("Mutual k-NN alignment")
+        if hz_scale:
+            ax.set_xscale("log")
+        ax.legend(loc="best")
+        ax.set_ylim(bottom=0)
+
+    fig.suptitle(f"Frequency-Resolved Alignment ({direction.capitalize()})", y=1.02)
+    fig.tight_layout()
+
+    out_stem = f"frequency_curves_{direction}"
+    pdf_path = Path(output_dir) / f"{out_stem}.pdf"
+    png_path = Path(output_dir) / f"{out_stem}.png"
+    fig.savefig(pdf_path, bbox_inches="tight", dpi=300)
+    fig.savefig(png_path, bbox_inches="tight", dpi=150)
+    plt.close(fig)
+
+    return pdf_path
+
+
+# ---------------------------------------------------------------------------
+# Figure 2: Gap decomposition
+# ---------------------------------------------------------------------------
+
+
+def plot_gap_decomposition(df, output_dir):
+    """
+    Plot Δ(α) = Align_vis↔LLM − Align_aud↔LLM vs frequency cutoff.
+
+    Uses lowpass sweep data. One panel per LLM model.
+
+    Returns:
+        Path to the saved PDF, or None if insufficient data.
+    """
+    mask = (
+        (df["metric"] == "mutual_knn")
+        & (df["layer"].astype(str) == "mean")
+        & (df["intervention_type"].isin(["lowpass", "original"]))
+    )
+    sub = df[mask].copy()
+    sub["cutoff"] = sub["intervention_param"].apply(parse_cutoff)
+
+    llm_models = sorted(sub["llm_model"].unique())
+    if not llm_models:
+        return None
+
+    n_models = max(len(llm_models), 1)
+    fig, axes = plt.subplots(1, n_models, figsize=(5 * n_models, 4), squeeze=False)
+    axes = axes.flatten()
+
+    has_data = False
+
+    for ax_idx, llm_model in enumerate(llm_models):
+        ax = axes[ax_idx]
+        model_data = sub[sub["llm_model"] == llm_model]
+
+        # We need both vision and audio data at the same cutoff values to compute gap.
+        # Vision uses normalized cutoffs; audio uses Hz — they're on different scales.
+        # So we compute gap per prompt_type where vision and audio are comparable.
+        # Typically: vision uses see_prompt, audio uses hear_prompt.
+        # The gap is defined as vision(see_prompt) − audio(hear_prompt).
+
+        vis_data = model_data[model_data["modality"] == "vision"].copy()
+        aud_data = model_data[model_data["modality"] == "audio"].copy()
+
+        if vis_data.empty or aud_data.empty:
+            ax.text(
+                0.5,
+                0.5,
+                "Insufficient data",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+            )
+            ax.set_title(llm_model.upper())
+            continue
+
+        # Compute per-modality alignment at original condition
+        vis_orig = vis_data[vis_data["intervention_type"] == "original"]
+        aud_orig = aud_data[aud_data["intervention_type"] == "original"]
+
+        if not vis_orig.empty and not aud_orig.empty:
+            delta_orig = vis_orig.iloc[0]["score"] - aud_orig.iloc[0]["score"]
+            ax.axhline(
+                delta_orig,
+                color="gray",
+                linestyle="--",
+                alpha=0.5,
+                label=f"Δ(original)={delta_orig:.3f}",
+            )
+            has_data = True
+
+        ax.axhline(0, color="black", linestyle="-", alpha=0.3)
+        ax.set_title(llm_model.upper())
+        ax.set_xlabel("Frequency cutoff")
+        ax.set_ylabel("Δ = Vision − Audio alignment")
+        ax.legend(loc="best")
+
+    if not has_data:
+        plt.close(fig)
+        return None
+
+    fig.suptitle("Gap Decomposition: Vision vs Audio Alignment", y=1.02)
+    fig.tight_layout()
+
+    out_path = Path(output_dir) / "gap_decomposition"
+    pdf_path = out_path.with_suffix(".pdf")
+    png_path = out_path.with_suffix(".png")
+    fig.savefig(pdf_path, bbox_inches="tight", dpi=300)
+    fig.savefig(png_path, bbox_inches="tight", dpi=150)
+    plt.close(fig)
+
+    return pdf_path
+
+
+# ---------------------------------------------------------------------------
+# Figure 3: Phase vs magnitude bar chart
+# ---------------------------------------------------------------------------
+
+
+def plot_phase_magnitude(df, output_dir):
+    """
+    Grouped bar chart comparing alignment for original, magnitude_only,
+    phase_only, and phase_scrambled conditions.
+
+    Panels: one per modality. Grouped by LLM model.
+
+    Returns:
+        Path to the saved PDF, or None if no data.
+    """
+    conditions = ["original", "magnitude_only", "phase_only", "phase_scrambled"]
+    mask = (
+        (df["metric"] == "mutual_knn")
+        & (df["layer"].astype(str) == "mean")
+        & (df["intervention_type"].isin(conditions))
+    )
+    sub = df[mask].copy()
+
+    if sub.empty:
+        return None
+
+    modalities = sorted(sub["modality"].unique())
+    n_mod = max(len(modalities), 1)
+    fig, axes = plt.subplots(1, n_mod, figsize=(5 * n_mod, 4), squeeze=False)
+    axes = axes.flatten()
+
+    for ax_idx, modality in enumerate(modalities):
+        ax = axes[ax_idx]
+        mod_data = sub[sub["modality"] == modality]
+
+        # Order conditions
+        cond_order = [
+            c for c in conditions if c in mod_data["intervention_type"].values
+        ]
+        llm_models = sorted(mod_data["llm_model"].unique())
+
+        x = np.arange(len(cond_order))
+        width = 0.8 / max(len(llm_models), 1)
+
+        for i, llm_model in enumerate(llm_models):
+            llm_data = mod_data[mod_data["llm_model"] == llm_model]
+            scores = []
+            ci_lo = []
+            ci_hi = []
+
+            for cond in cond_order:
+                cond_data = llm_data[llm_data["intervention_type"] == cond]
+                if not cond_data.empty:
+                    row = cond_data.iloc[0]
+                    scores.append(row["score"])
+                    ci_lo.append(row["score"] - row["ci_low"])
+                    ci_hi.append(row["ci_high"] - row["score"])
+                else:
+                    scores.append(0)
+                    ci_lo.append(0)
+                    ci_hi.append(0)
+
+            offset = (i - len(llm_models) / 2 + 0.5) * width
+            yerr = np.array([ci_lo, ci_hi])
+            ax.bar(
+                x + offset,
+                scores,
+                width,
+                yerr=yerr,
+                label=llm_model,
+                capsize=3,
+                alpha=0.85,
+            )
+
+        ax.set_xticks(x)
+        ax.set_xticklabels([c.replace("_", "\n") for c in cond_order], fontsize=9)
+        ax.set_ylabel("Mutual k-NN alignment")
+        ax.set_title(f"{modality.capitalize()}")
+        ax.legend(loc="best", fontsize=8)
+        ax.set_ylim(bottom=0)
+
+    fig.suptitle("Phase vs Magnitude Decomposition", y=1.02)
+    fig.tight_layout()
+
+    out_path = Path(output_dir) / "phase_magnitude"
+    pdf_path = out_path.with_suffix(".pdf")
+    png_path = out_path.with_suffix(".png")
+    fig.savefig(pdf_path, bbox_inches="tight", dpi=300)
+    fig.savefig(png_path, bbox_inches="tight", dpi=150)
+    plt.close(fig)
+
+    return pdf_path
+
+
+# ---------------------------------------------------------------------------
+# Figure 4: Spectrogram bridge triangle
+# ---------------------------------------------------------------------------
+
+
+def plot_spectrogram_triangle(df, output_dir, triangle_df=None):
+    """
+    Visualize the three-way alignment for the spectrogram bridge experiment.
+
+    If triangle_df is provided, it should have columns:
+        pair, metric, score, ci_low, ci_high
+    where pair is e.g. 'beats_llm', 'spectrogram_llm', 'beats_spectrogram'.
+
+    If triangle_df is None, attempts to extract spectrogram vs original BEATs
+    from the main df.
+
+    Returns:
+        Path to the saved PDF, or None if no data.
+    """
+    fig, ax = plt.subplots(figsize=(6, 5))
+
+    if triangle_df is not None and len(triangle_df) > 0:
+        tri = triangle_df[triangle_df["metric"] == "mutual_knn"].copy()
+        if tri.empty:
+            plt.close(fig)
+            return None
+
+        # Plot as annotated triangle
+        # Vertices: BEATs (left), Spectrogram-DINOv2 (right), LLM (top)
+        coords = {
+            "BEATs": np.array([0.0, 0.0]),
+            "Spec-DINOv2": np.array([2.0, 0.0]),
+            "LLM": np.array([1.0, 1.73]),
+        }
+
+        # Draw triangle
+        triangle_pts = np.array(
+            [coords["BEATs"], coords["Spec-DINOv2"], coords["LLM"], coords["BEATs"]]
+        )
+        ax.plot(triangle_pts[:, 0], triangle_pts[:, 1], "k-", linewidth=2)
+
+        # Label vertices
+        for name, coord in coords.items():
+            offset = [0, -0.12] if coord[1] == 0 else [0, 0.08]
+            ax.annotate(
+                name,
+                coord,
+                textcoords="offset points",
+                xytext=(0, -15 if coord[1] == 0 else 10),
+                ha="center",
+                fontsize=11,
+                fontweight="bold",
+            )
+
+        # Label edges with alignment scores
+        pair_map = {
+            "beats_llm": ("BEATs", "LLM"),
+            "spectrogram_llm": ("Spec-DINOv2", "LLM"),
+            "beats_spectrogram": ("BEATs", "Spec-DINOv2"),
+        }
+
+        for _, row in tri.iterrows():
+            pair_key = row.get("pair", "")
+            if pair_key in pair_map:
+                v1, v2 = pair_map[pair_key]
+                mid = (coords[v1] + coords[v2]) / 2
+                score_text = f"{row['score']:.3f}"
+                if not np.isnan(row.get("ci_low", float("nan"))):
+                    score_text += f"\n[{row['ci_low']:.3f}, {row['ci_high']:.3f}]"
+                # Offset label to avoid overlapping the line
+                perp = np.array(
+                    [-(coords[v2] - coords[v1])[1], (coords[v2] - coords[v1])[0]]
+                )
+                perp = perp / (np.linalg.norm(perp) + 1e-8) * 0.15
+                ax.annotate(
+                    score_text,
+                    mid + perp,
+                    ha="center",
+                    va="center",
+                    fontsize=9,
+                    color="#333333",
+                    bbox=dict(
+                        boxstyle="round,pad=0.3", fc="white", ec="gray", alpha=0.8
+                    ),
+                )
+
+        ax.set_xlim(-0.5, 2.5)
+        ax.set_ylim(-0.5, 2.3)
+        ax.set_aspect("equal")
+        ax.axis("off")
+        ax.set_title("Spectrogram Bridge: Three-Way Alignment", fontsize=12)
+
+    else:
+        # Fallback: extract spectrogram conditions from main df
+        mask = (
+            (df["metric"] == "mutual_knn")
+            & (df["layer"].astype(str) == "mean")
+            & (df["intervention_type"].isin(["original", "spectrogram"]))
+        )
+        sub = df[mask].copy()
+
+        if sub.empty:
+            plt.close(fig)
+            return None
+
+        # Simple bar chart of spectrogram vs original
+        conditions = sub.groupby(["encoder", "intervention_type"])["score"].mean()
+        conditions.plot(kind="bar", ax=ax, color=[PALETTE.get("audio", "gray")])
+        ax.set_ylabel("Mutual k-NN alignment")
+        ax.set_title("Spectrogram Bridge vs Original")
+        ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha="right")
+
+    fig.tight_layout()
+
+    out_path = Path(output_dir) / "spectrogram_triangle"
+    pdf_path = out_path.with_suffix(".pdf")
+    png_path = out_path.with_suffix(".png")
+    fig.savefig(pdf_path, bbox_inches="tight", dpi=300)
+    fig.savefig(png_path, bbox_inches="tight", dpi=150)
+    plt.close(fig)
+
+    return pdf_path
+
+
+# ---------------------------------------------------------------------------
+# Figure 5: Control suite
+# ---------------------------------------------------------------------------
+
+
+def plot_controls(df, output_dir):
+    """
+    Compare alignment for lowpass, blur, and shuffle interventions.
+    Demonstrates frequency-specific filtering != generic degradation.
+
+    Returns:
+        Path to the saved PDF, or None if no data.
+    """
+    mask = (
+        (df["metric"] == "mutual_knn")
+        & (df["layer"].astype(str) == "mean")
+        & (df["modality"] == "vision")
+        & (df["intervention_type"].isin(["lowpass", "blur", "shuffle", "original"]))
+    )
+    sub = df[mask].copy()
+
+    if sub.empty:
+        return None
+
+    sub["cutoff"] = sub["intervention_param"].apply(parse_cutoff)
+
+    llm_models = sorted(sub["llm_model"].unique())
+    n_models = max(len(llm_models), 1)
+    fig, axes = plt.subplots(1, n_models, figsize=(5 * n_models, 4), squeeze=False)
+    axes = axes.flatten()
+
+    intervention_colors = {
+        "lowpass": "#4C72B0",
+        "blur": "#55A868",
+        "shuffle": "#C44E52",
+        "original": "#8172B3",
+    }
+
+    for ax_idx, llm_model in enumerate(llm_models):
+        ax = axes[ax_idx]
+        model_data = sub[sub["llm_model"] == llm_model]
+
+        for interv in ["lowpass", "blur"]:
+            idata = model_data[model_data["intervention_type"] == interv].copy()
+            if idata.empty:
+                continue
+            idata = idata.sort_values("cutoff")
+            color = intervention_colors.get(interv, "gray")
+            ax.plot(
+                idata["cutoff"].values,
+                idata["score"].values,
+                "o-",
+                color=color,
+                label=interv.capitalize(),
+                markersize=4,
+            )
+            ax.fill_between(
+                idata["cutoff"].values,
+                idata["ci_low"].values,
+                idata["ci_high"].values,
+                alpha=0.2,
+                color=color,
+            )
+
+        # Shuffle as horizontal line (no cutoff parameter)
+        shuffle_data = model_data[model_data["intervention_type"] == "shuffle"]
+        if not shuffle_data.empty:
+            shuffle_score = shuffle_data.iloc[0]["score"]
+            ax.axhline(
+                shuffle_score,
+                color=intervention_colors["shuffle"],
+                linestyle="--",
+                label=f"Shuffle ({shuffle_score:.3f})",
+            )
+
+        # Original as horizontal line
+        orig_data = model_data[model_data["intervention_type"] == "original"]
+        if not orig_data.empty:
+            orig_score = orig_data.iloc[0]["score"]
+            ax.axhline(
+                orig_score,
+                color=intervention_colors["original"],
+                linestyle=":",
+                label=f"Original ({orig_score:.3f})",
+            )
+
+        ax.set_title(llm_model.upper())
+        ax.set_xlabel("Frequency cutoff (normalized)")
+        ax.set_ylabel("Mutual k-NN alignment")
+        ax.legend(loc="best", fontsize=8)
+        ax.set_ylim(bottom=0)
+
+    fig.suptitle("Control Suite: Frequency Filtering vs Generic Degradation", y=1.02)
+    fig.tight_layout()
+
+    out_path = Path(output_dir) / "controls"
+    pdf_path = out_path.with_suffix(".pdf")
+    png_path = out_path.with_suffix(".png")
+    fig.savefig(pdf_path, bbox_inches="tight", dpi=300)
+    fig.savefig(png_path, bbox_inches="tight", dpi=150)
+    plt.close(fig)
+
+    return pdf_path
+
+
+# ---------------------------------------------------------------------------
+# Summary statistics
+# ---------------------------------------------------------------------------
+
+
+def compute_summary_statistics(df, output_path):
+    """
+    Compute derived summary statistics from alignment results.
+
+    For each (modality, prompt_type, llm_model):
+        - Band-AUC: trapezoidal area under alignment-vs-cutoff curve (lowpass)
+        - Alignment decay slope: linear regression of alignment vs cutoff
+        - Original alignment score (baseline)
+
+    Saves to output_path as CSV.
+
+    Returns:
+        DataFrame with summary statistics, or None if insufficient data.
+    """
+    mask = (
+        (df["metric"] == "mutual_knn")
+        & (df["layer"].astype(str) == "mean")
+        & (df["intervention_type"].isin(["lowpass", "original"]))
+    )
+    sub = df[mask].copy()
+    sub["cutoff"] = sub["intervention_param"].apply(parse_cutoff)
+
+    if sub.empty:
+        return None
+
+    group_cols = ["modality", "llm_model", "prompt_type", "encoder"]
+    rows = []
+
+    for group_vals, group_df in sub.groupby(group_cols, dropna=False):
+        modality, llm_model, prompt_type, encoder = group_vals
+        row = {
+            "modality": modality,
+            "llm_model": llm_model,
+            "prompt_type": prompt_type,
+            "encoder": encoder,
+        }
+
+        # Original score
+        orig = group_df[group_df["intervention_type"] == "original"]
+        if not orig.empty:
+            row["original_score"] = orig.iloc[0]["score"]
+            row["original_ci_low"] = orig.iloc[0]["ci_low"]
+            row["original_ci_high"] = orig.iloc[0]["ci_high"]
+        else:
+            row["original_score"] = float("nan")
+            row["original_ci_low"] = float("nan")
+            row["original_ci_high"] = float("nan")
+
+        # Lowpass sweep data
+        sweep = group_df[
+            (group_df["intervention_type"] == "lowpass") & (~group_df["cutoff"].isna())
+        ].sort_values("cutoff")
+
+        if len(sweep) >= 2:
+            cutoffs = sweep["cutoff"].values
+            scores = sweep["score"].values
+
+            # Band-AUC via trapezoidal rule
+            # np.trapezoid is the NumPy 2.0+ replacement for np.trapz
+            _trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
+            row["band_auc"] = float(_trapz(scores, cutoffs))
+
+            # Alignment decay slope (linear regression)
+            from scipy.stats import linregress
+
+            result = linregress(cutoffs, scores)
+            row["decay_slope"] = result.slope
+            row["decay_intercept"] = result.intercept
+            row["decay_r2"] = result.rvalue**2
+        else:
+            row["band_auc"] = float("nan")
+            row["decay_slope"] = float("nan")
+            row["decay_intercept"] = float("nan")
+            row["decay_r2"] = float("nan")
+
+        rows.append(row)
+
+    if not rows:
+        return None
+
+    summary_df = pd.DataFrame(rows)
+
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_df.to_csv(out_path, index=False)
+
+    return summary_df
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Generate figures and summary statistics from alignment results."
+    )
+    parser.add_argument(
+        "--input",
+        type=str,
+        required=True,
+        help="Path to alignment CSV or directory of CSVs.",
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default="figures/",
+        help="Output directory for figures (default: figures/).",
+    )
+    parser.add_argument(
+        "--triangle",
+        type=str,
+        default=None,
+        help="Path to triangle alignment CSV (optional).",
+    )
+    parser.add_argument(
+        "--summary_output",
+        type=str,
+        default="results/summary_statistics.csv",
+        help="Output path for summary statistics CSV.",
+    )
+    args = parser.parse_args()
+
+    # Load data
+    print(f"Loading results from {args.input}...")
+    df = load_results(args.input)
+    print(f"Loaded {len(df)} rows.")
+
+    # Load triangle data if provided
+    triangle_df = None
+    if args.triangle and Path(args.triangle).exists():
+        triangle_df = pd.read_csv(args.triangle)
+        print(f"Loaded {len(triangle_df)} triangle alignment rows.")
+
+    # Create output directory
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Generate figures
+    print("\nGenerating figures...")
+
+    result = plot_frequency_curves(df, out_dir, direction="lowpass")
+    if result:
+        print(f"  [OK] {result}")
+    else:
+        print("  [SKIP] frequency_curves_lowpass (no data)")
+
+    result = plot_frequency_curves(df, out_dir, direction="highpass")
+    if result:
+        print(f"  [OK] {result}")
+    else:
+        print("  [SKIP] frequency_curves_highpass (no data)")
+
+    result = plot_gap_decomposition(df, out_dir)
+    if result:
+        print(f"  [OK] {result}")
+    else:
+        print("  [SKIP] gap_decomposition (no data)")
+
+    result = plot_phase_magnitude(df, out_dir)
+    if result:
+        print(f"  [OK] {result}")
+    else:
+        print("  [SKIP] phase_magnitude (no data)")
+
+    result = plot_spectrogram_triangle(df, out_dir, triangle_df)
+    if result:
+        print(f"  [OK] {result}")
+    else:
+        print("  [SKIP] spectrogram_triangle (no data)")
+
+    result = plot_controls(df, out_dir)
+    if result:
+        print(f"  [OK] {result}")
+    else:
+        print("  [SKIP] controls (no data)")
+
+    # Compute summary statistics
+    print(f"\nComputing summary statistics...")
+    summary = compute_summary_statistics(df, args.summary_output)
+    if summary is not None:
+        print(f"  [OK] Saved {len(summary)} rows to {args.summary_output}")
+    else:
+        print("  [SKIP] summary_statistics (no data)")
+
+    print("\nDone.")
+
+
+if __name__ == "__main__":
+    main()

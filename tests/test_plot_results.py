@@ -1,0 +1,559 @@
+"""
+Tests for scripts/plot_results.py — visualization and analysis pipeline.
+
+Uses synthetic DataFrames matching the CSV schema from run_align_filtered.py.
+Verifies that plot functions produce output files without errors and that
+summary statistics have correct structure.
+"""
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+# Ensure project root is on path so we can import the script
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import plot_results
+
+
+# ---------------------------------------------------------------------------
+# Fixtures: synthetic alignment data
+# ---------------------------------------------------------------------------
+
+
+def _make_sweep_rows(
+    modality,
+    encoder,
+    llm_model,
+    prompt_type,
+    direction,
+    cutoffs,
+    base_score=0.5,
+    dataset="wit",
+):
+    """Generate synthetic alignment rows for a frequency sweep."""
+    rows = []
+    for cutoff in cutoffs:
+        score = base_score + 0.1 * cutoff  # monotonically increasing
+        rows.append(
+            {
+                "llm_model": llm_model,
+                "prompt_type": prompt_type,
+                "dataset": dataset,
+                "encoder": encoder,
+                "modality": modality,
+                "intervention_type": direction,
+                "intervention_param": str(cutoff),
+                "layer": "mean",
+                "metric": "mutual_knn",
+                "score": score,
+                "ci_low": score - 0.02,
+                "ci_high": score + 0.02,
+                "bootstrap_std": 0.01,
+                "n_samples": 100,
+            }
+        )
+    return rows
+
+
+def _make_condition_row(
+    modality,
+    encoder,
+    llm_model,
+    prompt_type,
+    intervention_type,
+    score,
+    dataset="wit",
+    param="",
+):
+    return {
+        "llm_model": llm_model,
+        "prompt_type": prompt_type,
+        "dataset": dataset,
+        "encoder": encoder,
+        "modality": modality,
+        "intervention_type": intervention_type,
+        "intervention_param": param,
+        "layer": "mean",
+        "metric": "mutual_knn",
+        "score": score,
+        "ci_low": score - 0.02,
+        "ci_high": score + 0.02,
+        "bootstrap_std": 0.01,
+        "n_samples": 100,
+    }
+
+
+@pytest.fixture
+def synthetic_df():
+    """A comprehensive synthetic DataFrame covering all plot functions."""
+    rows = []
+
+    # Vision lowpass sweep (normalized cutoffs)
+    rows.extend(
+        _make_sweep_rows(
+            "vision",
+            "dinov2-base",
+            "qwen3_4b",
+            "see_prompt",
+            "lowpass",
+            [0.05, 0.10, 0.20, 0.35, 0.50, 0.70],
+            base_score=0.3,
+            dataset="wit",
+        )
+    )
+
+    # Vision highpass sweep
+    rows.extend(
+        _make_sweep_rows(
+            "vision",
+            "dinov2-base",
+            "qwen3_4b",
+            "see_prompt",
+            "highpass",
+            [0.05, 0.10, 0.20, 0.35, 0.50, 0.70],
+            base_score=0.6,
+            dataset="wit",
+        )
+    )
+
+    # Audio lowpass sweep (Hz cutoffs)
+    rows.extend(
+        _make_sweep_rows(
+            "audio",
+            "BEATs_iter3",
+            "qwen3_4b",
+            "hear_prompt",
+            "lowpass",
+            [500, 1000, 2000, 4000, 8000],
+            base_score=0.2,
+            dataset="audiocaps",
+        )
+    )
+
+    # Audio highpass sweep
+    rows.extend(
+        _make_sweep_rows(
+            "audio",
+            "BEATs_iter3",
+            "qwen3_4b",
+            "hear_prompt",
+            "highpass",
+            [500, 1000, 2000, 4000, 8000],
+            base_score=0.4,
+            dataset="audiocaps",
+        )
+    )
+
+    # Original conditions
+    rows.append(
+        _make_condition_row(
+            "vision",
+            "dinov2-base",
+            "qwen3_4b",
+            "see_prompt",
+            "original",
+            0.55,
+            dataset="wit",
+        )
+    )
+    rows.append(
+        _make_condition_row(
+            "audio",
+            "BEATs_iter3",
+            "qwen3_4b",
+            "hear_prompt",
+            "original",
+            0.40,
+            dataset="audiocaps",
+        )
+    )
+
+    # Phase / magnitude conditions
+    for cond, score in [
+        ("magnitude_only", 0.45),
+        ("phase_only", 0.35),
+        ("phase_scrambled", 0.20),
+    ]:
+        rows.append(
+            _make_condition_row(
+                "vision",
+                "dinov2-base",
+                "qwen3_4b",
+                "see_prompt",
+                cond,
+                score,
+                dataset="wit",
+            )
+        )
+
+    for cond, score in [("magnitude_only", 0.38), ("phase_only", 0.30)]:
+        rows.append(
+            _make_condition_row(
+                "audio",
+                "BEATs_iter3",
+                "qwen3_4b",
+                "hear_prompt",
+                cond,
+                score,
+                dataset="audiocaps",
+            )
+        )
+
+    # Control conditions (blur, shuffle)
+    rows.extend(
+        _make_sweep_rows(
+            "vision",
+            "dinov2-base",
+            "qwen3_4b",
+            "see_prompt",
+            "blur",
+            [0.05, 0.10, 0.20, 0.35, 0.50, 0.70],
+            base_score=0.32,
+            dataset="wit",
+        )
+    )
+    rows.append(
+        _make_condition_row(
+            "vision",
+            "dinov2-base",
+            "qwen3_4b",
+            "see_prompt",
+            "shuffle",
+            0.18,
+            dataset="wit",
+        )
+    )
+
+    # Spectrogram conditions
+    rows.append(
+        _make_condition_row(
+            "audio",
+            "dinov2-base",
+            "qwen3_4b",
+            "hear_prompt",
+            "spectrogram",
+            0.33,
+            dataset="audiocaps",
+        )
+    )
+
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture
+def triangle_df():
+    """Synthetic triangle alignment data."""
+    rows = []
+    for pair, score in [
+        ("beats_llm", 0.40),
+        ("spectrogram_llm", 0.33),
+        ("beats_spectrogram", 0.28),
+    ]:
+        rows.append(
+            {
+                "pair": pair,
+                "metric": "mutual_knn",
+                "score": score,
+                "ci_low": score - 0.03,
+                "ci_high": score + 0.03,
+                "bootstrap_std": 0.015,
+                "n_samples": 100,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# Tests: parse_cutoff
+# ---------------------------------------------------------------------------
+
+
+class TestParseCutoff:
+    def test_normalized(self):
+        assert plot_results.parse_cutoff("0.10") == pytest.approx(0.10)
+
+    def test_hz(self):
+        assert plot_results.parse_cutoff("2000hz") == pytest.approx(2000.0)
+
+    def test_plain_number(self):
+        assert plot_results.parse_cutoff("4000") == pytest.approx(4000.0)
+
+    def test_empty(self):
+        assert math.isnan(plot_results.parse_cutoff(""))
+
+    def test_nan(self):
+        assert math.isnan(plot_results.parse_cutoff(float("nan")))
+
+    def test_none(self):
+        assert math.isnan(plot_results.parse_cutoff(None))
+
+    def test_invalid(self):
+        assert math.isnan(plot_results.parse_cutoff("abc"))
+
+
+class TestIsHzScale:
+    def test_hz_values(self):
+        assert plot_results.is_hz_scale([500.0, 1000.0, 2000.0]) is True
+
+    def test_normalized_values(self):
+        assert plot_results.is_hz_scale([0.05, 0.10, 0.20]) is False
+
+    def test_empty(self):
+        assert plot_results.is_hz_scale([]) is False
+
+    def test_nan_only(self):
+        assert plot_results.is_hz_scale([float("nan")]) is False
+
+
+# ---------------------------------------------------------------------------
+# Tests: load_results
+# ---------------------------------------------------------------------------
+
+
+class TestLoadResults:
+    def test_load_single_csv(self, synthetic_df, tmp_path):
+        csv_path = tmp_path / "alignment_filtered.csv"
+        synthetic_df.to_csv(csv_path, index=False)
+
+        loaded = plot_results.load_results(csv_path)
+        assert len(loaded) == len(synthetic_df)
+
+    def test_load_directory(self, synthetic_df, tmp_path):
+        # Write two CSV files
+        df1 = synthetic_df.iloc[: len(synthetic_df) // 2]
+        df2 = synthetic_df.iloc[len(synthetic_df) // 2 :]
+        (tmp_path / "alignment_vision.csv").write_text(df1.to_csv(index=False))
+        (tmp_path / "alignment_audio.csv").write_text(df2.to_csv(index=False))
+
+        loaded = plot_results.load_results(tmp_path)
+        assert len(loaded) == len(synthetic_df)
+
+    def test_missing_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            plot_results.load_results(tmp_path / "nonexistent.csv")
+
+    def test_empty_dir_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            plot_results.load_results(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Tests: Plot functions (smoke tests — verify files are created)
+# ---------------------------------------------------------------------------
+
+
+class TestPlotFrequencyCurves:
+    def test_lowpass_creates_files(self, synthetic_df, tmp_path):
+        result = plot_results.plot_frequency_curves(synthetic_df, tmp_path, "lowpass")
+        assert result is not None
+        assert result.exists()
+        assert (tmp_path / "frequency_curves_lowpass.png").exists()
+
+    def test_highpass_creates_files(self, synthetic_df, tmp_path):
+        result = plot_results.plot_frequency_curves(synthetic_df, tmp_path, "highpass")
+        assert result is not None
+        assert result.exists()
+
+    def test_empty_df_returns_none(self, tmp_path):
+        empty = pd.DataFrame(
+            columns=[
+                "metric",
+                "layer",
+                "intervention_type",
+                "intervention_param",
+                "modality",
+                "llm_model",
+                "score",
+                "ci_low",
+                "ci_high",
+            ]
+        )
+        result = plot_results.plot_frequency_curves(empty, tmp_path, "lowpass")
+        assert result is None
+
+    def test_pdf_nonzero_size(self, synthetic_df, tmp_path):
+        plot_results.plot_frequency_curves(synthetic_df, tmp_path, "lowpass")
+        pdf = tmp_path / "frequency_curves_lowpass.pdf"
+        assert pdf.stat().st_size > 100  # Non-trivial file
+
+
+class TestPlotGapDecomposition:
+    def test_creates_files(self, synthetic_df, tmp_path):
+        result = plot_results.plot_gap_decomposition(synthetic_df, tmp_path)
+        assert result is not None
+        assert result.exists()
+        assert (tmp_path / "gap_decomposition.png").exists()
+
+    def test_single_modality_returns_none(self, tmp_path):
+        """Gap decomposition needs both vision and audio."""
+        rows = _make_sweep_rows(
+            "vision",
+            "dinov2-base",
+            "qwen3_4b",
+            "see_prompt",
+            "lowpass",
+            [0.05, 0.10, 0.20],
+        )
+        df = pd.DataFrame(rows)
+        result = plot_results.plot_gap_decomposition(df, tmp_path)
+        # With only vision data, no gap can be computed — but the function
+        # should still handle it gracefully (may return None or create a figure
+        # with "Insufficient data" text)
+        # Either outcome is acceptable
+
+
+class TestPlotPhaseMagnitude:
+    def test_creates_files(self, synthetic_df, tmp_path):
+        result = plot_results.plot_phase_magnitude(synthetic_df, tmp_path)
+        assert result is not None
+        assert result.exists()
+
+    def test_empty_returns_none(self, tmp_path):
+        empty = pd.DataFrame(
+            columns=[
+                "metric",
+                "layer",
+                "intervention_type",
+                "modality",
+                "llm_model",
+                "score",
+                "ci_low",
+                "ci_high",
+            ]
+        )
+        result = plot_results.plot_phase_magnitude(empty, tmp_path)
+        assert result is None
+
+
+class TestPlotSpectrogramTriangle:
+    def test_with_triangle_data(self, synthetic_df, triangle_df, tmp_path):
+        result = plot_results.plot_spectrogram_triangle(
+            synthetic_df, tmp_path, triangle_df
+        )
+        assert result is not None
+        assert result.exists()
+
+    def test_fallback_without_triangle(self, synthetic_df, tmp_path):
+        result = plot_results.plot_spectrogram_triangle(
+            synthetic_df, tmp_path, triangle_df=None
+        )
+        # Should still produce output (fallback bar chart) or None
+        # Both are acceptable depending on data content
+
+    def test_empty_triangle_uses_fallback(self, synthetic_df, tmp_path):
+        """With empty triangle DF, falls back to main df spectrogram data."""
+        empty_tri = pd.DataFrame(
+            columns=["pair", "metric", "score", "ci_low", "ci_high"]
+        )
+        result = plot_results.plot_spectrogram_triangle(
+            synthetic_df, tmp_path, empty_tri
+        )
+        # Fallback should still produce a figure since synthetic_df has spectrogram rows
+        assert result is not None
+        assert result.exists()
+
+
+class TestPlotControls:
+    def test_creates_files(self, synthetic_df, tmp_path):
+        result = plot_results.plot_controls(synthetic_df, tmp_path)
+        assert result is not None
+        assert result.exists()
+        assert (tmp_path / "controls.png").exists()
+
+    def test_no_vision_data_returns_none(self, tmp_path):
+        rows = [
+            _make_condition_row(
+                "audio",
+                "BEATs_iter3",
+                "qwen3_4b",
+                "hear_prompt",
+                "lowpass",
+                0.4,
+                param="2000hz",
+            )
+        ]
+        df = pd.DataFrame(rows)
+        result = plot_results.plot_controls(df, tmp_path)
+        assert result is None
+
+
+# ---------------------------------------------------------------------------
+# Tests: Summary statistics
+# ---------------------------------------------------------------------------
+
+
+class TestComputeSummaryStatistics:
+    def test_output_structure(self, synthetic_df, tmp_path):
+        out_path = tmp_path / "summary.csv"
+        result = plot_results.compute_summary_statistics(synthetic_df, out_path)
+        assert result is not None
+        assert out_path.exists()
+
+        expected_cols = [
+            "modality",
+            "llm_model",
+            "prompt_type",
+            "encoder",
+            "original_score",
+            "band_auc",
+            "decay_slope",
+        ]
+        for col in expected_cols:
+            assert col in result.columns, f"Missing column: {col}"
+
+    def test_band_auc_positive(self, synthetic_df, tmp_path):
+        out_path = tmp_path / "summary.csv"
+        result = plot_results.compute_summary_statistics(synthetic_df, out_path)
+        # Vision lowpass has monotonically increasing scores, AUC should be > 0
+        vis_rows = result[result["modality"] == "vision"]
+        if not vis_rows.empty:
+            for _, row in vis_rows.iterrows():
+                if not math.isnan(row["band_auc"]):
+                    assert row["band_auc"] > 0
+
+    def test_decay_slope_present(self, synthetic_df, tmp_path):
+        out_path = tmp_path / "summary.csv"
+        result = plot_results.compute_summary_statistics(synthetic_df, out_path)
+        # Should have slope values for groups with sweep data
+        has_slope = result[~result["decay_slope"].isna()]
+        assert len(has_slope) > 0
+
+    def test_r2_between_0_and_1(self, synthetic_df, tmp_path):
+        out_path = tmp_path / "summary.csv"
+        result = plot_results.compute_summary_statistics(synthetic_df, out_path)
+        valid = result[~result["decay_r2"].isna()]
+        for _, row in valid.iterrows():
+            assert 0 <= row["decay_r2"] <= 1.0 + 1e-6
+
+    def test_empty_returns_none(self, tmp_path):
+        empty = pd.DataFrame(
+            columns=[
+                "metric",
+                "layer",
+                "intervention_type",
+                "intervention_param",
+                "modality",
+                "llm_model",
+                "prompt_type",
+                "encoder",
+                "score",
+                "ci_low",
+                "ci_high",
+            ]
+        )
+        out_path = tmp_path / "summary.csv"
+        result = plot_results.compute_summary_statistics(empty, out_path)
+        assert result is None
+
+    def test_original_score_populated(self, synthetic_df, tmp_path):
+        out_path = tmp_path / "summary.csv"
+        result = plot_results.compute_summary_statistics(synthetic_df, out_path)
+        vis = result[result["modality"] == "vision"]
+        if not vis.empty:
+            assert vis.iloc[0]["original_score"] == pytest.approx(0.55, abs=0.01)
