@@ -223,7 +223,10 @@ def decompose_phase_magnitude(image_tensor: torch.Tensor):
 def reconstruct_magnitude_only(image_tensor: torch.Tensor) -> torch.Tensor:
     """
     Reconstruct image keeping original magnitude but replacing phase with
-    random uniform values in [-pi, pi].
+    random values, enforcing conjugate symmetry so the output is real-valued
+    (no imaginary energy is discarded via .real).
+
+    Uses the same conjugate symmetry strategy as reconstruct_phase_scrambled.
 
     Args:
         image_tensor: (C, H, W) float tensor.
@@ -233,9 +236,43 @@ def reconstruct_magnitude_only(image_tensor: torch.Tensor) -> torch.Tensor:
     """
     original_dtype = image_tensor.dtype
     x = image_tensor.float()
+    C, H, W = x.shape
     magnitude, _ = decompose_phase_magnitude(x)
 
-    random_phase = torch.empty_like(magnitude).uniform_(-math.pi, math.pi)
+    # Generate random phase with conjugate symmetry enforcement
+    random_phase = torch.zeros_like(magnitude)
+
+    for c in range(C):
+        # Draw random phase in [-pi, pi]
+        rp = torch.empty(H, W, device=x.device).uniform_(-math.pi, math.pi)
+
+        # Enforce conjugate symmetry: phase[u, v] = -phase[H-u, W-v]
+        # Keep the top-half and derive the bottom-half
+        for u in range(1, (H + 1) // 2):
+            for v in range(W):
+                rp[H - u, (W - v) % W] = -rp[u, v]
+
+        # Row 0: enforce symmetry within the row
+        for v in range(1, (W + 1) // 2):
+            rp[0, W - v] = -rp[0, v]
+
+        # If H is even, row H//2 also needs internal symmetry
+        if H % 2 == 0:
+            half_row = H // 2
+            for v in range(1, (W + 1) // 2):
+                rp[half_row, W - v] = -rp[half_row, v]
+
+        # DC and Nyquist components must have zero phase
+        rp[0, 0] = 0.0
+        if H % 2 == 0:
+            rp[H // 2, 0] = 0.0
+        if W % 2 == 0:
+            rp[0, W // 2] = 0.0
+        if H % 2 == 0 and W % 2 == 0:
+            rp[H // 2, W // 2] = 0.0
+
+        random_phase[c] = rp
+
     X_new = magnitude * torch.exp(1j * random_phase)
     result = torch.fft.ifft2(X_new).real
 
@@ -277,6 +314,10 @@ def reconstruct_phase_scrambled(image_tensor: torch.Tensor) -> torch.Tensor:
     Conjugate symmetry: X[-u, -v] = conj(X[u, v]).
     Strategy: randomize phase on the top half of the frequency plane, then mirror
     to the bottom half. Handle the DC and Nyquist rows/cols specially.
+
+    NOTE (M3): The nested Python loops are O(H*W) per channel. For typical experiment
+    images (224x224) this is fast enough (~ms). For very large images, a vectorized
+    approach using torch.flip + index tensors could replace the loops.
 
     Args:
         image_tensor: (C, H, W) float tensor.

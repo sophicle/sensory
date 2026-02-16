@@ -98,7 +98,8 @@ def embed_dino(
 
     out_path = out_dir / f"{prompt_filename_base}.pt"
 
-    inputs = dino_processor(images=row["image"], return_tensors="pt").to("cuda")
+    device = next(dino_model.parameters()).device
+    inputs = dino_processor(images=row["image"], return_tensors="pt").to(device)
     embedding = dino_model(**inputs).last_hidden_state
 
     print(

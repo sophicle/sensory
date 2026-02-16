@@ -35,6 +35,7 @@ def main():
     print("\nPython packages:")
     for pkg in [
         "torch",
+        "torchaudio",
         "numpy",
         "scipy",
         "pandas",
@@ -42,6 +43,10 @@ def main():
         "seaborn",
         "yaml",
         "PIL",
+        "sklearn",
+        "transformers",
+        "datasets",
+        "accelerate",
     ]:
         try:
             importlib.import_module(pkg)

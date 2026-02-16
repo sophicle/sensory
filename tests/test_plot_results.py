@@ -402,10 +402,9 @@ class TestPlotGapDecomposition:
         )
         df = pd.DataFrame(rows)
         result = plot_results.plot_gap_decomposition(df, tmp_path)
-        # With only vision data, no gap can be computed — but the function
-        # should still handle it gracefully (may return None or create a figure
-        # with "Insufficient data" text)
-        # Either outcome is acceptable
+        # With only vision data, no gap can be computed — function should
+        # handle it gracefully: return None or create a fallback figure.
+        assert result is None or result.exists()
 
 
 class TestPlotPhaseMagnitude:
@@ -444,7 +443,7 @@ class TestPlotSpectrogramTriangle:
             synthetic_df, tmp_path, triangle_df=None
         )
         # Should still produce output (fallback bar chart) or None
-        # Both are acceptable depending on data content
+        assert result is None or result.exists()
 
     def test_empty_triangle_uses_fallback(self, synthetic_df, tmp_path):
         """With empty triangle DF, falls back to main df spectrogram data."""

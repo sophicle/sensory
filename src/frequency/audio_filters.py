@@ -246,17 +246,16 @@ def reconstruct_magnitude_only_audio(
     )
     magnitude = X.abs()
 
-    # Griffin-Lim expects (freq_bins, time_frames) spectrogram
+    # Griffin-Lim expects (freq_bins, time_frames) spectrogram.
+    # power=1 tells GriffinLim the input is a magnitude spectrogram (not power).
+    # The default power=2 would assume magnitude^2, producing incorrect output.
     griffin_lim = torchaudio.transforms.GriffinLim(
         n_fft=n_fft,
         hop_length=hop_length,
         n_iter=n_iter,
+        power=1,
         window_fn=torch.hann_window,
     ).to(device)
-
-    # GriffinLim expects power spectrogram; magnitude**2 = power
-    # Actually torchaudio GriffinLim expects the spectrogram (magnitude),
-    # we need to add a batch dim
     result = griffin_lim(magnitude.unsqueeze(0)).squeeze(0)
 
     # Trim or pad to original length

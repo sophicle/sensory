@@ -25,10 +25,10 @@ def prepare_features(x, q=0.95, exact=False, device=None):
 def load_pt_embeddings(folder, restrict=None):
     out = {}
     for f in Path(folder).glob("*.pt"):
-        key = f.stem.replace(".wav", "")
+        key = f.stem.removesuffix(".wav")
         if restrict and key not in restrict:
             continue
-        out[key] = torch.load(f, map_location="cpu").float()
+        out[key] = torch.load(f, map_location="cpu", weights_only=True).float()
     return out
 
 
@@ -61,6 +61,10 @@ def compute_alignment(
     )
 
     # sensory encoder
+    # NOTE: squeeze(1) is correct here for the upstream embedding shape
+    # (1, T, D) -> (T, D). The filtered alignment pipeline in
+    # alignment_helpers.py uses iterative squeeze(0) for its different
+    # input convention. Both are correct for their respective callers.
     for k, v in m1_dict.items():
         v = v.squeeze(1)
         if v.ndim == 3:

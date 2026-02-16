@@ -299,7 +299,10 @@ class TestConfigLoading:
         import yaml
         from pathlib import Path
 
-        config_path = Path("configs/experiments.yaml")
+        # Use path relative to this test file, not CWD
+        config_path = (
+            Path(__file__).resolve().parent.parent / "configs" / "experiments.yaml"
+        )
         assert config_path.exists(), f"Config file not found: {config_path}"
 
         with open(config_path) as f:
@@ -313,8 +316,12 @@ class TestConfigLoading:
 
     def test_config_values(self):
         import yaml
+        from pathlib import Path
 
-        with open("configs/experiments.yaml") as f:
+        config_path = (
+            Path(__file__).resolve().parent.parent / "configs" / "experiments.yaml"
+        )
+        with open(config_path) as f:
             config = yaml.safe_load(f)
 
         assert config["defaults"]["primary_k"] == 10

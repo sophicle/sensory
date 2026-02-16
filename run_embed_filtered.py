@@ -42,6 +42,7 @@ from src.frequency import (
     time_reverse,
     reconstruct_magnitude_only_audio,
     reconstruct_phase_only_audio,
+    energy_normalize_audio,
     waveform_to_spectrogram_image,
 )
 from src.models.embedders import prepare_for_dino, encode_dino_from_tensor
@@ -105,7 +106,13 @@ def parse_intervention(intervention_str):
         hz_val = float(m.group(2))
         return (f"spectrogram_{direction}", {"cutoff_hz": hz_val})
 
-    # bandpass_<lo>_<hi>  (normalized, no hz suffix)
+    # bandpass_<lo>hz_<hi>hz  (Hz values for audio)
+    m = re.match(r"^bandpass_(\d+(?:\.\d+)?)hz_(\d+(?:\.\d+)?)hz$", s)
+    if m:
+        return ("bandpass", {"low_hz": float(m.group(1)), "high_hz": float(m.group(2))})
+
+    # bandpass_<lo>_<hi>  (normalized cutoffs for images, NOT Hz)
+    # WARNING: For audio, use bandpass_<lo>hz_<hi>hz instead.
     m = re.match(r"^bandpass_([\d.]+)_([\d.]+)$", s)
     if m:
         return ("bandpass", {"low": float(m.group(1)), "high": float(m.group(2))})
@@ -343,9 +350,11 @@ def apply_intervention(
         elif intervention_type == "highpass":
             return stft_highpass(wav, sr=sr, cutoff_hz=params["cutoff_hz"])
         elif intervention_type == "bandpass":
-            return stft_bandpass(
-                wav, sr=sr, low_hz=params["low"], high_hz=params["high"]
-            )
+            # Support both Hz keys (from bandpass_<lo>hz_<hi>hz) and
+            # normalized keys (from bandpass_<lo>_<hi>).
+            low = params.get("low_hz", params.get("low", 0.0))
+            high = params.get("high_hz", params.get("high", sr / 2.0))
+            return stft_bandpass(wav, sr=sr, low_hz=low, high_hz=high)
         elif intervention_type == "magnitude_only":
             return reconstruct_magnitude_only_audio(wav, sr=sr)
         elif intervention_type == "phase_only":
@@ -504,6 +513,10 @@ def main():
     seeds = {"torch": 42, "numpy": 42}
     torch.manual_seed(seeds["torch"])
     np.random.seed(seeds["numpy"])
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seeds["torch"])
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
     # Parse the intervention
     intervention_type, intervention_params = parse_intervention(args.intervention)
@@ -526,7 +539,7 @@ def main():
     # Load model
     hf_token = os.getenv("HF_TOKEN")
     print(f"Loading model: {args.model}")
-    model, processor = load_model(args.model, hf_token=hf_token)
+    model, processor = load_model(args.model, hf_token=hf_token, device=args.device)
     print(f"Model loaded on {args.device}")
 
     # Load dataset
@@ -611,6 +624,13 @@ def main():
                     filename=filename_base,
                     subdir="inputs/original",
                 )
+
+            # Per-sample seeding for stochastic interventions ensures
+            # reproducibility even when --skip_existing skips some samples.
+            STOCHASTIC_INTERVENTIONS = {"magnitude_only", "phase_scrambled", "shuffle"}
+            if intervention_type in STOCHASTIC_INTERVENTIONS:
+                torch.manual_seed(42 + idx)
+                np.random.seed(42 + idx)
 
             # Apply frequency intervention
             filtered_input = apply_intervention(

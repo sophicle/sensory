@@ -81,10 +81,19 @@ def build_commands(args):
     if not args.skip_align:
         commands.append(
             (
-                "Baseline Alignment Verification",
+                "Baseline Alignment Verification (WiT)",
                 "python run_align.py "
                 "--run_id wit_imagine "
                 "--datasets wit "
+                "--metric mutual_knn",
+            )
+        )
+        commands.append(
+            (
+                "Baseline Alignment Verification (AudioCaps)",
+                "python run_align.py "
+                "--run_id audiocaps_imagine "
+                "--datasets audiocaps "
                 "--metric mutual_knn",
             )
         )
@@ -139,22 +148,23 @@ def build_commands(args):
                 )
             )
 
-    # Phase 4: Visualization
-    # Use the first triangle CSV as the primary input; the plot script handles
-    # multiple CSVs if needed.
-    triangle_csv = "results/triangle_alignment_{}.csv".format(
-        DEFAULT_LLM_SUBDIRS[0].lower().replace("/", "_")
-    )
-    commands.append(
-        (
-            "Figure Generation",
-            "python scripts/plot_results.py "
-            "--input results/ "
-            "--output figures/ "
-            f"--triangle {triangle_csv} "
-            "--summary_output results/summary_statistics.csv",
+    # Phase 4: Visualization — generate figures for each LLM's triangle CSV
+    triangle_csvs = [
+        "results/triangle_alignment_{}.csv".format(sub.lower().replace("/", "_"))
+        for sub in DEFAULT_LLM_SUBDIRS
+    ]
+    for i, triangle_csv in enumerate(triangle_csvs):
+        suffix = DEFAULT_LLM_SUBDIRS[i].lower().replace("/", "_")
+        commands.append(
+            (
+                f"Figure Generation ({DEFAULT_LLM_SUBDIRS[i]})",
+                "python scripts/plot_results.py "
+                "--input results/ "
+                f"--output figures/{suffix}/ "
+                f"--triangle {triangle_csv} "
+                f"--summary_output results/summary_statistics_{suffix}.csv",
+            )
         )
-    )
 
     return commands
 

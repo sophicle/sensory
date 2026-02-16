@@ -378,7 +378,7 @@ class TestExperimentsPipelineCommands:
         args = self._make_args()
         commands = run_experiments.build_commands(args)
         names = [name for name, _ in commands]
-        assert "Baseline Alignment Verification" in names
+        assert any("Baseline Alignment Verification" in n for n in names)
 
     def test_baseline_skipped_when_skip_align(self):
         import run_experiments
@@ -386,7 +386,7 @@ class TestExperimentsPipelineCommands:
         args = self._make_args(skip_align=True)
         commands = run_experiments.build_commands(args)
         names = [name for name, _ in commands]
-        assert "Baseline Alignment Verification" not in names
+        assert not any("Baseline Alignment Verification" in n for n in names)
 
     def test_triangle_commands_have_unique_outputs(self):
         import run_experiments

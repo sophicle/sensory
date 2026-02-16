@@ -69,13 +69,16 @@ class TestBuildCommands:
         commands = run_experiments.build_commands(args)
         names = [name for name, _ in commands]
 
-        # Should have: embed, vision align, audio align, 2 triangle, figures
+        # Should have: baseline verifications, embed, vision align, audio align, triangles, figures
         assert "Filtered Embedding Extraction" in names
         assert "Vision Alignment Computation" in names
         assert "Audio Alignment Computation" in names
-        assert "Figure Generation" in names
+        assert any("Figure Generation" in n for n in names)
         # At least one triangle alignment
         assert any("Triangle" in n for n in names)
+        # Both baseline verifications (C5)
+        assert any("Baseline" in n and "WiT" in n for n in names)
+        assert any("Baseline" in n and "AudioCaps" in n for n in names)
 
     def test_skip_embed(self):
         args = self._make_args(skip_embed=True)
@@ -94,14 +97,15 @@ class TestBuildCommands:
         assert not any("Triangle" in n for n in names)
         # Embed and figures should still be present
         assert "Filtered Embedding Extraction" in names
-        assert "Figure Generation" in names
+        assert any("Figure Generation" in n for n in names)
 
     def test_skip_both(self):
         args = self._make_args(skip_embed=True, skip_align=True)
         commands = run_experiments.build_commands(args)
         names = [name for name, _ in commands]
-        # Only figures
-        assert names == ["Figure Generation"]
+        # Only figures (one per LLM subdir)
+        assert all("Figure Generation" in n for n in names)
+        assert len(names) == len(run_experiments.DEFAULT_LLM_SUBDIRS)
 
     def test_commands_are_strings(self):
         args = self._make_args()
