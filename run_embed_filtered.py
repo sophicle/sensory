@@ -18,14 +18,18 @@ Usage:
 """
 
 import argparse
-import re
+import logging
 import os
+import re
 import time
+from pathlib import Path
+
+import numpy as np
 import torch
 import torchaudio
-import numpy as np
 import yaml
-from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from src.frequency import (
     fft2_bandpass,
@@ -417,7 +421,13 @@ def _load_config(config_path):
     try:
         with open(config_path) as f:
             return yaml.safe_load(f) or {}
-    except Exception:
+    except Exception as e:
+        # F5 fix: warn on config parse failure instead of silently using empty defaults
+        logger.warning(
+            "Failed to load config from %s: %s. Using empty defaults.",
+            config_path,
+            e,
+        )
         return {}
 
 
@@ -465,29 +475,31 @@ def main():
         "--device", type=str, default="cuda", help="Device for model inference."
     )
     # Tracking options
+    # F3 fix: defaults changed to False to prevent disk flooding (~50+ GB artifacts)
+    # when running full experiments. Users must opt in with --save_inputs.
     parser.add_argument(
         "--save_inputs",
         action="store_true",
-        default=True,
-        help="Save filtered inputs as images/audio alongside embeddings.",
+        default=False,
+        help="Save filtered inputs as images/audio alongside embeddings (off by default).",
     )
     parser.add_argument(
         "--no_save_inputs",
         action="store_true",
         default=False,
-        help="Disable saving filtered inputs.",
+        help="Disable saving filtered inputs (default behavior).",
     )
     parser.add_argument(
         "--save_freq_viz",
         action="store_true",
-        default=True,
-        help="Save frequency domain visualizations (magnitude, phase).",
+        default=False,
+        help="Save frequency domain visualizations (magnitude, phase; off by default).",
     )
     parser.add_argument(
         "--no_save_freq_viz",
         action="store_true",
         default=False,
-        help="Disable frequency visualizations.",
+        help="Disable frequency visualizations (default behavior).",
     )
     parser.add_argument(
         "--max_viz_samples",

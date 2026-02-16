@@ -380,59 +380,34 @@ def main():
             "intervention_param": intervention_param,
         }
 
-        # Pair 1: BEATs <-> LLM
-        print("  Computing BEATs <-> LLM alignment...")
-        rows = align_pair(
-            beats_emb,
-            llm_emb_mean,
-            "beats_llm",
-            layer="mean",
-            k=args.k,
-            bootstrap_n=args.bootstrap_n,
-            bootstrap_ci=args.bootstrap_ci,
-            outlier_q=args.outlier_q,
-            device=device,
-            restrict_keys=three_way_keys,
-        )
-        for r in rows:
-            r.update(base_meta)
-        results.extend(rows)
-
-        # Pair 2: Spectrogram-DINOv2 <-> LLM
-        print("  Computing Spectrogram-DINOv2 <-> LLM alignment...")
-        rows = align_pair(
-            spec_emb,
-            llm_emb_mean,
-            "spectrogram_llm",
-            layer="mean",
-            k=args.k,
-            bootstrap_n=args.bootstrap_n,
-            bootstrap_ci=args.bootstrap_ci,
-            outlier_q=args.outlier_q,
-            device=device,
-            restrict_keys=three_way_keys,
-        )
-        for r in rows:
-            r.update(base_meta)
-        results.extend(rows)
-
-        # Pair 3: BEATs <-> Spectrogram-DINOv2
-        print("  Computing BEATs <-> Spectrogram-DINOv2 alignment...")
-        rows = align_pair(
-            beats_emb,
-            spec_emb,
-            "beats_spectrogram",
-            layer="mean",
-            k=args.k,
-            bootstrap_n=args.bootstrap_n,
-            bootstrap_ci=args.bootstrap_ci,
-            outlier_q=args.outlier_q,
-            device=device,
-            restrict_keys=three_way_keys,
-        )
-        for r in rows:
-            r.update(base_meta)
-        results.extend(rows)
+        # F2 fix: wrap each pair's alignment in try/except so a failure in one
+        # pair (e.g. dimension mismatch) doesn't crash the entire script.
+        pair_configs = [
+            ("beats_llm", beats_emb, llm_emb_mean, "BEATs <-> LLM"),
+            ("spectrogram_llm", spec_emb, llm_emb_mean, "Spectrogram-DINOv2 <-> LLM"),
+            ("beats_spectrogram", beats_emb, spec_emb, "BEATs <-> Spectrogram-DINOv2"),
+        ]
+        for pair_name, dict_a, dict_b, label in pair_configs:
+            print(f"  Computing {label} alignment...")
+            try:
+                rows = align_pair(
+                    dict_a,
+                    dict_b,
+                    pair_name,
+                    layer="mean",
+                    k=args.k,
+                    bootstrap_n=args.bootstrap_n,
+                    bootstrap_ci=args.bootstrap_ci,
+                    outlier_q=args.outlier_q,
+                    device=device,
+                    restrict_keys=three_way_keys,
+                )
+                for r in rows:
+                    r.update(base_meta)
+                results.extend(rows)
+            except Exception as e:
+                n_errors += 1
+                print(f"  WARNING: {label} alignment failed: {e}")
 
     elapsed = time.time() - t_start
 

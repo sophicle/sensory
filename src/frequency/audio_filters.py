@@ -5,9 +5,13 @@ All functions take a waveform tensor of shape (1, T) at a given sample rate
 and return a filtered waveform of the same shape.
 """
 
-import torch
-import numpy as np
+import logging
 import math
+
+import numpy as np
+import torch
+
+logger = logging.getLogger(__name__)
 
 
 def _hz_to_bin(hz: float, sr: int, n_fft: int) -> int:
@@ -34,6 +38,10 @@ def energy_normalize_audio(
     if filt_rms > 1e-10:
         scale = orig_rms / filt_rms
     else:
+        logger.warning(
+            "Audio energy normalization: filtered signal has zero energy. "
+            "Output will be zero."
+        )
         scale = 1.0
     return filtered_waveform * scale
 

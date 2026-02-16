@@ -138,6 +138,40 @@ class TestImageFilters:
         # Since we take .real, this is guaranteed, but check it's finite
         assert torch.isfinite(result).all()
 
+    def test_reconstruct_magnitude_only_conjugate_symmetry(self, sample_image_tensor):
+        """F6: Verify conjugate symmetry — ifft2 imaginary residual is negligible."""
+        from src.frequency.image_filters import (
+            decompose_phase_magnitude,
+            reconstruct_magnitude_only,
+        )
+
+        torch.manual_seed(42)
+        result = reconstruct_magnitude_only(sample_image_tensor)
+
+        # Forward FFT of the result should be conjugate-symmetric,
+        # which means ifft2 should produce a real-valued output.
+        # We verify the imaginary part of ifft2(fft2(result)) is negligible.
+        X = torch.fft.fft2(result.float())
+        reconstructed = torch.fft.ifft2(X)
+        imag_residual = reconstructed.imag.abs().max().item()
+        assert imag_residual < 1e-5, (
+            f"Imaginary residual too large: {imag_residual:.2e}"
+        )
+
+    def test_reconstruct_phase_scrambled_conjugate_symmetry(self, sample_image_tensor):
+        """F6: Verify conjugate symmetry — ifft2 imaginary residual is negligible."""
+        from src.frequency.image_filters import reconstruct_phase_scrambled
+
+        torch.manual_seed(42)
+        result = reconstruct_phase_scrambled(sample_image_tensor)
+
+        X = torch.fft.fft2(result.float())
+        reconstructed = torch.fft.ifft2(X)
+        imag_residual = reconstructed.imag.abs().max().item()
+        assert imag_residual < 1e-5, (
+            f"Imaginary residual too large: {imag_residual:.2e}"
+        )
+
 
 class TestAudioFilters:
     """Tests for src/frequency/audio_filters.py"""

@@ -367,6 +367,7 @@ class TestExperimentsPipelineCommands:
             "dry_run": False,
             "skip_embed": False,
             "skip_align": False,
+            "skip_baseline": False,
             "skip_prereq_check": False,
         }
         defaults.update(kwargs)
@@ -380,10 +381,21 @@ class TestExperimentsPipelineCommands:
         names = [name for name, _ in commands]
         assert any("Baseline Alignment Verification" in n for n in names)
 
-    def test_baseline_skipped_when_skip_align(self):
+    def test_baseline_present_when_skip_align(self):
+        """F1 fix: --skip_align no longer skips baseline verification."""
         import run_experiments
 
         args = self._make_args(skip_align=True)
+        commands = run_experiments.build_commands(args)
+        names = [name for name, _ in commands]
+        # F1: Baseline should STILL be present when only skip_align is set
+        assert any("Baseline Alignment Verification" in n for n in names)
+
+    def test_baseline_skipped_when_skip_baseline(self):
+        """F1 fix: --skip_baseline independently controls baseline verification."""
+        import run_experiments
+
+        args = self._make_args(skip_baseline=True)
         commands = run_experiments.build_commands(args)
         names = [name for name, _ in commands]
         assert not any("Baseline Alignment Verification" in n for n in names)

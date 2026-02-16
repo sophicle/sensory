@@ -6,9 +6,13 @@ Filters operate per-channel on the 2D spatial dimensions.
 After filtering, energy normalization is applied so per-channel RMS matches the input.
 """
 
+import logging
+import math
+
 import torch
 import torch.nn.functional as F
-import math
+
+logger = logging.getLogger(__name__)
 
 
 def _radial_frequency_grid(H: int, W: int, device: torch.device) -> torch.Tensor:
@@ -79,6 +83,15 @@ def _energy_normalize(filtered: torch.Tensor, original: torch.Tensor) -> torch.T
     orig_rms = original.reshape(original.shape[0], -1).pow(2).mean(dim=-1).sqrt()
     filt_rms = filtered.reshape(filtered.shape[0], -1).pow(2).mean(dim=-1).sqrt()
     # Avoid division by zero
+    zero_energy = filt_rms <= 1e-10
+    if zero_energy.any():
+        n_zero = zero_energy.sum().item()
+        logger.warning(
+            "Energy normalization: %d/%d channels have zero energy after filtering. "
+            "Output will be zero for those channels.",
+            n_zero,
+            filtered.shape[0],
+        )
     scale = torch.where(
         filt_rms > 1e-10, orig_rms / filt_rms, torch.ones_like(orig_rms)
     )

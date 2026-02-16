@@ -59,6 +59,7 @@ class TestBuildCommands:
             "dry_run": False,
             "skip_embed": False,
             "skip_align": False,
+            "skip_baseline": False,
             "skip_prereq_check": False,
         }
         defaults.update(kwargs)
@@ -95,15 +96,40 @@ class TestBuildCommands:
         assert "Vision Alignment Computation" not in names
         assert "Audio Alignment Computation" not in names
         assert not any("Triangle" in n for n in names)
+        # F1: Baseline verification should STILL be present when only skip_align is set
+        assert any("Baseline" in n and "WiT" in n for n in names)
+        assert any("Baseline" in n and "AudioCaps" in n for n in names)
         # Embed and figures should still be present
         assert "Filtered Embedding Extraction" in names
         assert any("Figure Generation" in n for n in names)
+
+    def test_skip_baseline(self):
+        """F1: --skip_baseline should skip baseline verification independently."""
+        args = self._make_args(skip_baseline=True)
+        commands = run_experiments.build_commands(args)
+        names = [name for name, _ in commands]
+        assert not any("Baseline Alignment Verification" in n for n in names)
+        # Alignment computation should still be present
+        assert "Vision Alignment Computation" in names
+        assert "Audio Alignment Computation" in names
 
     def test_skip_both(self):
         args = self._make_args(skip_embed=True, skip_align=True)
         commands = run_experiments.build_commands(args)
         names = [name for name, _ in commands]
-        # Only figures (one per LLM subdir)
+        # F1: With skip_align but not skip_baseline, baseline verification is still present
+        # So: baselines + figures
+        baseline_count = sum(1 for n in names if "Baseline" in n)
+        figure_count = sum(1 for n in names if "Figure Generation" in n)
+        assert baseline_count == 2  # WiT + AudioCaps
+        assert figure_count == len(run_experiments.DEFAULT_LLM_SUBDIRS)
+        assert len(names) == baseline_count + figure_count
+
+    def test_skip_all_three(self):
+        """Skipping embed, align, and baseline leaves only figures."""
+        args = self._make_args(skip_embed=True, skip_align=True, skip_baseline=True)
+        commands = run_experiments.build_commands(args)
+        names = [name for name, _ in commands]
         assert all("Figure Generation" in n for n in names)
         assert len(names) == len(run_experiments.DEFAULT_LLM_SUBDIRS)
 

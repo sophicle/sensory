@@ -9,6 +9,14 @@
 #
 # Usage:
 #   bash scripts/run_all_filtered_embeddings.sh
+#
+# NOTE: Input artifact saving (--save_inputs, --save_freq_viz) is off by default
+# to prevent disk flooding (~50+ GB). To save artifacts for debugging, add
+# --save_inputs and/or --save_freq_viz to individual commands below.
+#
+# NOTE: spectrogram_highpass conditions are intentionally omitted. For E4,
+# lowpass is the scientifically meaningful condition. Highpass spectrogram
+# conditions would produce near-blank spectrograms at low cutoffs.
 set -e
 
 echo "=== Starting filtered embedding extraction ==="

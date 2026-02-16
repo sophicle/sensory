@@ -78,7 +78,9 @@ def build_commands(args):
     commands = []
 
     # Baseline verification (G2): run original alignment to confirm reproduction
-    if not args.skip_align:
+    # F1 fix: baseline verification is independent of --skip_align — it's a
+    # prerequisite check (Phase 0), not part of the filtered alignment phase.
+    if not args.skip_baseline:
         commands.append(
             (
                 "Baseline Alignment Verification (WiT)",
@@ -229,6 +231,11 @@ def main():
         "--skip_align",
         action="store_true",
         help="Skip alignment computation (assumes already done).",
+    )
+    parser.add_argument(
+        "--skip_baseline",
+        action="store_true",
+        help="Skip baseline alignment verification (assumes already validated).",
     )
     parser.add_argument(
         "--skip_prereq_check",
