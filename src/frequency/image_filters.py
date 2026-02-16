@@ -169,8 +169,15 @@ def gaussian_blur_matched(image_tensor: torch.Tensor, cutoff: float) -> torch.Te
     x = image_tensor.float()
     C, H, W = x.shape
 
+    # F3 fix: cutoff <= 0 means "pass no frequencies" (infinite blur).
+    # Return a zero tensor (energy-normalized, so scale=1.0 from _energy_normalize).
+    if cutoff <= 0:
+        result = torch.zeros_like(x)
+        result = _energy_normalize(result, x)
+        return result.to(original_dtype)
+
     max_dim = max(H, W)
-    sigma = 1.0 / (2.0 * math.pi * cutoff * max_dim) if cutoff > 0 else float("inf")
+    sigma = 1.0 / (2.0 * math.pi * cutoff * max_dim)
 
     # Kernel size: at least 6*sigma, odd
     ksize = max(int(6 * sigma + 0.5), 3)

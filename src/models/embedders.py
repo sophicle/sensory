@@ -100,7 +100,9 @@ def embed_dino(
 
     device = next(dino_model.parameters()).device
     inputs = dino_processor(images=row["image"], return_tensors="pt").to(device)
-    embedding = dino_model(**inputs).last_hidden_state
+    # F5 fix: wrap in no_grad to avoid unnecessary gradient computation/storage
+    with torch.no_grad():
+        embedding = dino_model(**inputs).last_hidden_state
 
     print(
         f"[DINOv2:{out_dir}] {prompt_filename_base}: embedding shape {tuple(embedding.shape)}"

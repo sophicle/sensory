@@ -405,6 +405,9 @@ def main():
         extra_cols = [c for c in df.columns if c not in col_order]
         df = df[existing_cols + extra_cols]
 
+        # F12 fix: warn when overwriting existing results
+        if out_path.exists():
+            print(f"\nWARNING: Overwriting existing results at {out_path}")
         df.to_csv(out_path, index=False)
         print(f"\nSaved {len(df)} rows to {out_path}")
     else:

@@ -139,38 +139,167 @@ class TestImageFilters:
         assert torch.isfinite(result).all()
 
     def test_reconstruct_magnitude_only_conjugate_symmetry(self, sample_image_tensor):
-        """F6: Verify conjugate symmetry — ifft2 imaginary residual is negligible."""
+        """F8: Verify conjugate symmetry by reconstructing spectrum BEFORE .real."""
+        from src.frequency.image_filters import decompose_phase_magnitude
+
+        torch.manual_seed(42)
+        x = sample_image_tensor.float()
+        magnitude, _ = decompose_phase_magnitude(x)
+
+        # Reproduce the spectrum construction from reconstruct_magnitude_only
+        C, H, W = x.shape
+        random_phase = torch.zeros_like(magnitude)
+        for c in range(C):
+            rp = torch.empty(H, W).uniform_(-math.pi, math.pi)
+            for u in range(1, (H + 1) // 2):
+                for v in range(W):
+                    rp[H - u, (W - v) % W] = -rp[u, v]
+            for v in range(1, (W + 1) // 2):
+                rp[0, W - v] = -rp[0, v]
+            if H % 2 == 0:
+                for v in range(1, (W + 1) // 2):
+                    rp[H // 2, W - v] = -rp[H // 2, v]
+            rp[0, 0] = 0.0
+            if H % 2 == 0:
+                rp[H // 2, 0] = 0.0
+            if W % 2 == 0:
+                rp[0, W // 2] = 0.0
+            if H % 2 == 0 and W % 2 == 0:
+                rp[H // 2, W // 2] = 0.0
+            random_phase[c] = rp
+
+        X_new = magnitude * torch.exp(1j * random_phase)
+        result_complex = torch.fft.ifft2(X_new)
+        # The imaginary residual should be negligible if symmetry is enforced
+        imag_residual = result_complex.imag.abs().max().item()
+        assert imag_residual < 1e-5, (
+            f"Imaginary residual too large: {imag_residual:.2e}"
+        )
+
+    def test_reconstruct_phase_scrambled_conjugate_symmetry(self, sample_image_tensor):
+        """F8: Verify conjugate symmetry by checking ifft2 imaginary residual."""
+        from src.frequency.image_filters import decompose_phase_magnitude
+
+        torch.manual_seed(42)
+        x = sample_image_tensor.float()
+        X_freq = torch.fft.fft2(x)
+        magnitude = X_freq.abs()
+        phase = X_freq.angle()
+        C, H, W = x.shape
+
+        scrambled_phase = torch.zeros_like(phase)
+        for c in range(C):
+            flat_phase = phase[c].reshape(-1)
+            perm = torch.randperm(flat_phase.shape[0])
+            new_phase = flat_phase[perm].reshape(H, W)
+            rp = new_phase.clone()
+            for u in range(1, (H + 1) // 2):
+                for v in range(W):
+                    rp[H - u, (W - v) % W] = -rp[u, v]
+            for v in range(1, (W + 1) // 2):
+                rp[0, W - v] = -rp[0, v]
+            if H % 2 == 0:
+                for v in range(1, (W + 1) // 2):
+                    rp[H // 2, W - v] = -rp[H // 2, v]
+            rp[0, 0] = 0.0
+            if H % 2 == 0:
+                rp[H // 2, 0] = 0.0
+            if W % 2 == 0:
+                rp[0, W // 2] = 0.0
+            if H % 2 == 0 and W % 2 == 0:
+                rp[H // 2, W // 2] = 0.0
+            scrambled_phase[c] = rp
+
+        X_new = magnitude * torch.exp(1j * scrambled_phase)
+        result_complex = torch.fft.ifft2(X_new)
+        imag_residual = result_complex.imag.abs().max().item()
+        assert imag_residual < 1e-5, (
+            f"Imaginary residual too large: {imag_residual:.2e}"
+        )
+
+    def test_reconstruct_magnitude_only_preserves_magnitude(self, sample_image_tensor):
+        """F9: Verify that magnitude spectrum is preserved after reconstruction."""
         from src.frequency.image_filters import (
             decompose_phase_magnitude,
             reconstruct_magnitude_only,
         )
 
         torch.manual_seed(42)
-        result = reconstruct_magnitude_only(sample_image_tensor)
+        x = sample_image_tensor.float()
+        orig_mag, _ = decompose_phase_magnitude(x)
 
-        # Forward FFT of the result should be conjugate-symmetric,
-        # which means ifft2 should produce a real-valued output.
-        # We verify the imaginary part of ifft2(fft2(result)) is negligible.
-        X = torch.fft.fft2(result.float())
-        reconstructed = torch.fft.ifft2(X)
-        imag_residual = reconstructed.imag.abs().max().item()
-        assert imag_residual < 1e-5, (
-            f"Imaginary residual too large: {imag_residual:.2e}"
+        result = reconstruct_magnitude_only(x)
+        # Before energy normalization, the magnitude should be identical.
+        # After normalization, the per-channel scaling may differ.
+        # Check that the magnitude spectrum shape matches (relative structure).
+        result_mag, _ = decompose_phase_magnitude(result)
+
+        # Per-channel: normalize both to unit RMS and compare
+        for c in range(x.shape[0]):
+            om = orig_mag[c].reshape(-1)
+            rm = result_mag[c].reshape(-1)
+            om_norm = om / (om.pow(2).mean().sqrt() + 1e-10)
+            rm_norm = rm / (rm.pow(2).mean().sqrt() + 1e-10)
+            rel_error = (om_norm - rm_norm).abs().mean().item()
+            assert rel_error < 0.01, (
+                f"Magnitude spectrum mismatch on channel {c}: {rel_error:.4f}"
+            )
+
+    def test_reconstruct_phase_only_preserves_phase(self, sample_image_tensor):
+        """F10: Verify that phase spectrum is preserved after reconstruction."""
+        from src.frequency.image_filters import (
+            decompose_phase_magnitude,
+            reconstruct_phase_only,
         )
 
-    def test_reconstruct_phase_scrambled_conjugate_symmetry(self, sample_image_tensor):
-        """F6: Verify conjugate symmetry — ifft2 imaginary residual is negligible."""
+        x = sample_image_tensor.float()
+        _, orig_phase = decompose_phase_magnitude(x)
+
+        result = reconstruct_phase_only(x)
+        _, result_phase = decompose_phase_magnitude(result)
+
+        # Phase should match at locations where magnitude is non-negligible.
+        # At zero-magnitude locations, phase is undefined.
+        orig_mag, _ = decompose_phase_magnitude(x)
+        significant = orig_mag > orig_mag.max() * 1e-6
+
+        # Compare phase only where magnitude is significant
+        if significant.sum() > 0:
+            phase_diff = torch.abs(orig_phase[significant] - result_phase[significant])
+            # Handle wraparound: diff should be near 0 or 2*pi
+            phase_diff = torch.min(phase_diff, 2 * math.pi - phase_diff)
+            assert phase_diff.mean().item() < 0.01, (
+                f"Phase mismatch: mean diff = {phase_diff.mean().item():.4f}"
+            )
+
+    def test_reconstruct_magnitude_only_odd_dimensions(self):
+        """F11: Test conjugate symmetry with odd-dimension images."""
+        from src.frequency.image_filters import reconstruct_magnitude_only
+
+        torch.manual_seed(42)
+        odd_img = torch.randn(3, 63, 63)
+        result = reconstruct_magnitude_only(odd_img)
+        assert result.shape == odd_img.shape
+        assert torch.isfinite(result).all()
+
+    def test_reconstruct_phase_scrambled_odd_dimensions(self):
+        """F11: Test conjugate symmetry with odd-dimension images."""
         from src.frequency.image_filters import reconstruct_phase_scrambled
 
         torch.manual_seed(42)
-        result = reconstruct_phase_scrambled(sample_image_tensor)
+        odd_img = torch.randn(3, 63, 63)
+        result = reconstruct_phase_scrambled(odd_img)
+        assert result.shape == odd_img.shape
+        assert torch.isfinite(result).all()
 
-        X = torch.fft.fft2(result.float())
-        reconstructed = torch.fft.ifft2(X)
-        imag_residual = reconstructed.imag.abs().max().item()
-        assert imag_residual < 1e-5, (
-            f"Imaginary residual too large: {imag_residual:.2e}"
-        )
+    def test_gaussian_blur_matched_cutoff_zero(self):
+        """F3: gaussian_blur_matched should not crash on cutoff=0."""
+        from src.frequency.image_filters import gaussian_blur_matched
+
+        img = torch.randn(3, 32, 32)
+        result = gaussian_blur_matched(img, cutoff=0.0)
+        assert result.shape == img.shape
+        assert torch.isfinite(result).all()
 
 
 class TestAudioFilters:

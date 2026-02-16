@@ -472,7 +472,10 @@ def main():
         help="Force re-generation of all embeddings.",
     )
     parser.add_argument(
-        "--device", type=str, default="cuda", help="Device for model inference."
+        "--device",
+        type=str,
+        default=None,
+        help="Device for model inference (default: auto-detect).",
     )
     # Tracking options
     # F3 fix: defaults changed to False to prevent disk flooding (~50+ GB artifacts)
@@ -508,6 +511,10 @@ def main():
         help="Max samples to save freq visualizations for (-1 for all).",
     )
     args = parser.parse_args()
+
+    # F6 fix: auto-detect device if not specified
+    if args.device is None:
+        args.device = "cuda" if torch.cuda.is_available() else "cpu"
 
     skip_existing = args.skip_existing and not args.no_skip_existing
     do_save_inputs = args.save_inputs and not args.no_save_inputs
@@ -618,9 +625,18 @@ def main():
         out_path = out_dir / f"{filename_base}.pt"
 
         if skip_existing and out_path.exists():
-            n_skipped += 1
-            saver.record_sample(filename_base, status="skipped")
-            continue
+            # F4 fix: validate file integrity — zero-byte files from crashed runs
+            # should be re-processed, not silently skipped.
+            if out_path.stat().st_size == 0:
+                logger.warning(
+                    "Removing zero-byte file from previous crashed run: %s",
+                    out_path,
+                )
+                out_path.unlink()
+            else:
+                n_skipped += 1
+                saver.record_sample(filename_base, status="skipped")
+                continue
 
         try:
             # Load raw input

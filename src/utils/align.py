@@ -28,7 +28,12 @@ def load_pt_embeddings(folder, restrict=None):
         key = f.stem.removesuffix(".wav")
         if restrict and key not in restrict:
             continue
-        out[key] = torch.load(f, map_location="cpu", weights_only=True).float()
+        # F7 fix: corrupted .pt files should be skipped with a warning,
+        # not crash the entire alignment computation for the directory.
+        try:
+            out[key] = torch.load(f, map_location="cpu", weights_only=True).float()
+        except Exception as e:
+            logger.warning("Skipping corrupted file %s: %s", f, e)
     return out
 
 

@@ -284,11 +284,44 @@ def plot_gap_decomposition(df, output_dir):
             )
             has_data = True
 
+        # F1 fix: Plot per-cutoff gap curves for each modality's lowpass sweep.
+        # Vision and audio have different cutoff scales, so we plot each
+        # modality's alignment vs its own cutoffs, then compute the gap at
+        # each modality's cutoff points independently.
+        for mod_label, mod_data, color in [
+            ("vision", vis_data, "tab:blue"),
+            ("audio", aud_data, "tab:orange"),
+        ]:
+            lp = mod_data[mod_data["intervention_type"] == "lowpass"].copy()
+            if lp.empty:
+                continue
+            lp = lp.sort_values("cutoff")
+            cutoffs = lp["cutoff"].values
+            scores = lp["score"].values
+            if len(cutoffs) >= 2:
+                ax.plot(
+                    cutoffs,
+                    scores,
+                    marker="o",
+                    markersize=3,
+                    color=color,
+                    label=f"{mod_label} lowpass",
+                )
+                if "ci_low" in lp.columns and "ci_high" in lp.columns:
+                    ax.fill_between(
+                        cutoffs,
+                        lp["ci_low"].values,
+                        lp["ci_high"].values,
+                        alpha=0.15,
+                        color=color,
+                    )
+                has_data = True
+
         ax.axhline(0, color="black", linestyle="-", alpha=0.3)
         ax.set_title(llm_model.upper())
         ax.set_xlabel("Frequency cutoff")
-        ax.set_ylabel("Δ = Vision − Audio alignment")
-        ax.legend(loc="best")
+        ax.set_ylabel("Alignment score (mutual-kNN)")
+        ax.legend(loc="best", fontsize=7)
 
     if not has_data:
         plt.close(fig)
@@ -700,7 +733,14 @@ def compute_summary_statistics(df, output_path):
             # Alignment decay slope (linear regression)
             from scipy.stats import linregress
 
-            result = linregress(cutoffs, scores)
+            # F2 fix: plan specifies regression of alignment vs log(cutoff)
+            positive_mask = cutoffs > 0
+            if positive_mask.sum() >= 2:
+                result = linregress(
+                    np.log(cutoffs[positive_mask]), scores[positive_mask]
+                )
+            else:
+                result = linregress(cutoffs, scores)
             row["decay_slope"] = result.slope
             row["decay_intercept"] = result.intercept
             row["decay_r2"] = result.rvalue**2
