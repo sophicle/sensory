@@ -17,7 +17,19 @@
 # NOTE: spectrogram_highpass conditions are intentionally omitted. For E4,
 # lowpass is the scientifically meaningful condition. Highpass spectrogram
 # conditions would produce near-blank spectrograms at low cutoffs.
-set -e
+# NOTE: We intentionally do NOT use `set -e` here. Each embedding extraction
+# is independent; a failure in one condition (e.g., OOM on one cutoff) should
+# not abort the remaining 40+ conditions. Failures are logged and counted.
+FAIL_COUNT=0
+
+_run() {
+    # Run a command, log failures, and continue.
+    echo "  >> $*"
+    if ! "$@"; then
+        echo "  !! FAILED: $*" >&2
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+    fi
+}
 
 echo "=== Starting filtered embedding extraction ==="
 
@@ -28,9 +40,9 @@ echo "=== Starting filtered embedding extraction ==="
 # (no frequencies removed). The "original" condition is generated separately below.
 echo "--- E1: Image lowpass/highpass sweep ---"
 for CUTOFF in 0.05 0.10 0.20 0.35 0.50 0.70; do
-    python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
+    _run python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
         --intervention "lowpass_${CUTOFF}"
-    python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
+    _run python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
         --intervention "highpass_${CUTOFF}"
 done
 
@@ -41,9 +53,9 @@ done
 # equivalent to "original" (no frequencies removed).
 echo "--- E1: Audio lowpass/highpass sweep ---"
 for CUTOFF_HZ in 500 1000 2000 4000 8000; do
-    python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
+    _run python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
         --intervention "lowpass_${CUTOFF_HZ}hz"
-    python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
+    _run python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
         --intervention "highpass_${CUTOFF_HZ}hz"
 done
 
@@ -51,9 +63,9 @@ done
 # E1: Controls — original (no intervention)
 # ---------------------------------------------------------------------------
 echo "--- E1: Original (no intervention) controls ---"
-python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
+_run python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
     --intervention original
-python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
+_run python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
     --intervention original
 
 # ---------------------------------------------------------------------------
@@ -61,7 +73,7 @@ python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
 # ---------------------------------------------------------------------------
 echo "--- E1: Gaussian blur controls ---"
 for CUTOFF in 0.05 0.10 0.20 0.35 0.50 0.70; do
-    python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
+    _run python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
         --intervention "blur_${CUTOFF}"
 done
 
@@ -69,7 +81,7 @@ done
 # E1: Controls — energy-matched shuffle (images only)
 # ---------------------------------------------------------------------------
 echo "--- E1: Shuffle control ---"
-python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
+_run python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
     --intervention shuffle
 
 # ---------------------------------------------------------------------------
@@ -77,7 +89,7 @@ python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
 # ---------------------------------------------------------------------------
 echo "--- E2: Phase vs magnitude (images) ---"
 for COND in magnitude_only phase_only phase_scrambled; do
-    python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
+    _run python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
         --intervention "${COND}"
 done
 
@@ -86,7 +98,7 @@ done
 # ---------------------------------------------------------------------------
 echo "--- E2: Phase vs magnitude (audio) ---"
 for COND in magnitude_only phase_only; do
-    python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
+    _run python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
         --intervention "${COND}"
 done
 
@@ -94,20 +106,24 @@ done
 # E2: Controls — time reversal (audio only)
 # ---------------------------------------------------------------------------
 echo "--- E2: Time reversal control (audio) ---"
-python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
+_run python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
     --intervention time_reversed
 
 # ---------------------------------------------------------------------------
 # E4: Spectrogram bridge — DINOv2 on mel-spectrogram images of AudioCaps
 # ---------------------------------------------------------------------------
 echo "--- E4: Spectrogram bridge ---"
-python run_embed_filtered.py --model facebook/dinov2-base --dataset audiocaps \
+_run python run_embed_filtered.py --model facebook/dinov2-base --dataset audiocaps \
     --intervention spectrogram
 
 echo "--- E4: Spectrogram bridge with lowpass-filtered audio ---"
 for CUTOFF_HZ in 500 1000 2000 4000 8000; do
-    python run_embed_filtered.py --model facebook/dinov2-base --dataset audiocaps \
+    _run python run_embed_filtered.py --model facebook/dinov2-base --dataset audiocaps \
         --intervention "spectrogram_lowpass_${CUTOFF_HZ}hz"
 done
 
 echo "=== All filtered embeddings complete. ==="
+if [ "$FAIL_COUNT" -gt 0 ]; then
+    echo "WARNING: $FAIL_COUNT command(s) failed. Check logs above." >&2
+    exit 1
+fi

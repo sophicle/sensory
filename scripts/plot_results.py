@@ -368,7 +368,7 @@ def plot_gap_decomposition(df, output_dir):
                 "Frequency cutoff (Hz)" if hz_scale else "Frequency cutoff (normalized)"
             )
             ax.set_xlabel(xlabel)
-            ax.set_ylabel("Δ alignment (mutual k-NN)")
+            ax.set_ylabel("Mutual k-NN alignment")
             ax.set_xscale("log")
             ax.legend(loc="best", fontsize=8)
             ax.set_ylim(bottom=0)
@@ -818,14 +818,14 @@ def compute_summary_statistics(df, output_path):
         vis = llm_data[llm_data["modality"] == "vision"]
         aud = llm_data[llm_data["modality"] == "audio"]
         if not vis.empty and not aud.empty:
-            v_score = vis.iloc[0]["original_score"]
-            a_score = aud.iloc[0]["original_score"]
+            v_score = vis["original_score"].mean()
+            a_score = aud["original_score"].mean()
             if not (np.isnan(v_score) or np.isnan(a_score)):
                 v_half = (
-                    vis.iloc[0]["original_ci_high"] - vis.iloc[0]["original_ci_low"]
+                    vis["original_ci_high"].mean() - vis["original_ci_low"].mean()
                 ) / 2
                 a_half = (
-                    aud.iloc[0]["original_ci_high"] - aud.iloc[0]["original_ci_low"]
+                    aud["original_ci_high"].mean() - aud["original_ci_low"].mean()
                 ) / 2
                 gap_rows.append(
                     {

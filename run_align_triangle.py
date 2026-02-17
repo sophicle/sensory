@@ -48,6 +48,33 @@ from src.utils.alignment_helpers import (
 
 
 # ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _safe_normalize(x, p=2, dim=-1, eps=1e-8):
+    """L2-normalize, replacing zero-vectors with a small constant first.
+
+    ``F.normalize`` on an all-zero vector produces NaN (0/0).  This guard
+    replaces any sample whose norm is below *eps* with a uniform vector of
+    magnitude *eps* so downstream kNN / CKA computations stay finite.
+    """
+    norms = x.norm(p=p, dim=dim, keepdim=True)
+    zero_mask = norms < eps
+    if zero_mask.any():
+        import warnings
+
+        n_zero = zero_mask.sum().item()
+        warnings.warn(
+            f"_safe_normalize: {n_zero} zero-vector(s) detected; "
+            "replacing with eps-uniform to avoid NaN."
+        )
+        fill = torch.full_like(x, eps / (x.shape[dim] ** 0.5))
+        x = torch.where(zero_mask, fill, x)
+    return F.normalize(x, p=p, dim=dim)
+
+
+# ---------------------------------------------------------------------------
 # Core alignment computation for a pair
 # ---------------------------------------------------------------------------
 
@@ -78,8 +105,8 @@ def compute_pairwise_alignment(
     """
     x = remove_outliers(emb_a.float(), q=outlier_q).to(device)
     y = remove_outliers(emb_b.float(), q=outlier_q).to(device)
-    x = F.normalize(x, p=2, dim=-1)
-    y = F.normalize(y, p=2, dim=-1)
+    x = _safe_normalize(x)
+    y = _safe_normalize(y)
 
     rows = []
     n_samples = x.shape[0]

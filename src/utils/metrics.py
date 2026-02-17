@@ -2,7 +2,6 @@
 # https://github.com/minyoungg/platonic-rep
 
 import torch
-import torchaudio.functional as TAF
 
 import numpy as np
 from sklearn.cross_decomposition import CCA
@@ -174,6 +173,8 @@ class AlignmentMetrics:
         n = knn_A.shape[0]
         topk = knn_A.shape[1]
 
+        import torchaudio.functional as TAF  # lazy: only needed here
+
         edit_distance = compute_distance(knn_A, knn_B, TAF.edit_distance)
         return 1 - torch.mean(edit_distance) / topk
 
@@ -182,11 +183,11 @@ class AlignmentMetrics:
         """similarity only cka variant"""
         n = feats_A.shape[0]
 
-        if topk < 2:
-            raise ValueError("CKNNA requires topk >= 2")
-
         if topk is None:
             topk = feats_A.shape[0] - 1
+
+        if topk < 2:
+            raise ValueError("CKNNA requires topk >= 2")
 
         K = feats_A @ feats_A.T
         L = feats_B @ feats_B.T
@@ -280,6 +281,8 @@ def compute_nearest_neighbors(feats, topk=1):
         knn: a torch tensor of shape N x topk
     """
     assert feats.ndim == 2, f"Expected feats to be 2D, got {feats.ndim}"
+    # Clamp topk so we never request more neighbors than exist (N-1 excluding self)
+    topk = min(topk, feats.shape[0] - 1)
     knn = (
         (feats @ feats.T).fill_diagonal_(-1e8).argsort(dim=1, descending=True)[:, :topk]
     )

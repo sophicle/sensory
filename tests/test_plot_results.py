@@ -618,6 +618,67 @@ class TestComputeSummaryStatistics:
         assert computed_slope == pytest.approx(known_slope, abs=0.001)
         assert computed_r2 == pytest.approx(1.0, abs=0.001)
 
+    def test_band_auc_analytical(self, tmp_path):
+        """GAP-3: Verify band-AUC against a known analytical integral.
+
+        For a constant function f(x) = C over [a, b], the integral is C * (b - a).
+        We use cutoffs [0.1, 0.2, 0.5, 1.0] with constant score = 0.4.
+        Expected AUC = 0.4 * (1.0 - 0.1) = 0.36.
+        """
+        cutoffs = [0.1, 0.2, 0.5, 1.0]
+        constant_score = 0.4
+        rows = []
+        for cutoff in cutoffs:
+            rows.append(
+                {
+                    "llm_model": "test_llm",
+                    "prompt_type": "see_prompt",
+                    "dataset": "wit",
+                    "encoder": "dinov2-base",
+                    "modality": "vision",
+                    "intervention_type": "lowpass",
+                    "intervention_param": str(cutoff),
+                    "layer": "mean",
+                    "metric": "mutual_knn",
+                    "score": constant_score,
+                    "ci_low": constant_score - 0.01,
+                    "ci_high": constant_score + 0.01,
+                    "bootstrap_std": 0.005,
+                    "n_samples": 100,
+                }
+            )
+        # Add original condition
+        rows.append(
+            {
+                "llm_model": "test_llm",
+                "prompt_type": "see_prompt",
+                "dataset": "wit",
+                "encoder": "dinov2-base",
+                "modality": "vision",
+                "intervention_type": "original",
+                "intervention_param": "",
+                "layer": "mean",
+                "metric": "mutual_knn",
+                "score": 0.5,
+                "ci_low": 0.49,
+                "ci_high": 0.51,
+                "bootstrap_std": 0.005,
+                "n_samples": 100,
+            }
+        )
+        df = pd.DataFrame(rows)
+        out_path = tmp_path / "summary_auc_analytical.csv"
+        result = plot_results.compute_summary_statistics(df, out_path)
+        assert result is not None
+
+        vis = result[result["modality"] == "vision"]
+        assert not vis.empty
+        computed_auc = vis.iloc[0]["band_auc"]
+        expected_auc = constant_score * (1.0 - 0.1)  # 0.36
+        assert computed_auc == pytest.approx(expected_auc, abs=0.001), (
+            f"AUC {computed_auc:.4f} != expected {expected_auc:.4f}"
+        )
+
     def test_gap_row_present(self, synthetic_df, tmp_path):
         """F4: Verify gap Δ row is present in summary statistics."""
         out_path = tmp_path / "summary_gap.csv"

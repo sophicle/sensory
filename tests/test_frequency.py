@@ -128,13 +128,17 @@ class TestImageFilters:
         assert result.shape == sample_image_tensor.shape
 
     def test_reconstruct_phase_scrambled(self, sample_image_tensor):
-        """Phase-scrambled reconstruction preserves magnitude spectrum."""
+        """Phase-scrambled reconstruction preserves magnitude spectrum but differs from input."""
         from src.frequency.image_filters import reconstruct_phase_scrambled
 
         torch.manual_seed(42)
         result = reconstruct_phase_scrambled(sample_image_tensor)
         assert result.shape == sample_image_tensor.shape
         assert torch.isfinite(result).all()
+        # GAP-1: scrambled output must differ from the original input
+        assert not torch.allclose(result, sample_image_tensor, atol=0.01), (
+            "Phase-scrambled output should differ from original input"
+        )
 
         # F9: Verify magnitude spectrum is approximately preserved
         x = sample_image_tensor.float()
@@ -411,6 +415,35 @@ class TestAudioFilters:
         result = reconstruct_phase_only_audio(sample_waveform, sr=16000)
         assert result.shape == sample_waveform.shape
         assert torch.isfinite(result).all()
+
+    def test_stft_lowpass_preserves_passband(self, sample_waveform):
+        """GAP-5: In-band energy should be preserved (not just zeroed) after lowpass."""
+        from src.frequency.audio_filters import stft_lowpass
+
+        cutoff_hz = 2000
+        sr = 16000
+        n_fft = 1024
+        result = stft_lowpass(sample_waveform, sr=sr, cutoff_hz=cutoff_hz, n_fft=n_fft)
+
+        # Compute STFT of result
+        x = result.squeeze(0)
+        window = torch.hann_window(n_fft)
+        X = torch.stft(
+            x, n_fft=n_fft, hop_length=512, window=window, return_complex=True
+        )
+        power = X.abs().pow(2)
+
+        # In-band energy (below cutoff) should be non-trivial
+        cutoff_bin = int(round(cutoff_hz * n_fft / sr))
+        in_band_energy = power[: cutoff_bin + 1, :].sum().item()
+        total_energy = power.sum().item()
+
+        # In-band should carry the vast majority of energy
+        assert in_band_energy / (total_energy + 1e-10) > 0.90, (
+            f"In-band energy ratio too low: {in_band_energy / (total_energy + 1e-10):.4f}"
+        )
+        # And in-band energy should be substantial (not near-zero)
+        assert in_band_energy > 1e-6, f"In-band energy too small: {in_band_energy:.6e}"
 
     def test_energy_normalize_audio(self, sample_waveform):
         from src.frequency.audio_filters import energy_normalize_audio
