@@ -38,8 +38,10 @@ def _make_sweep_rows(
 ):
     """Generate synthetic alignment rows for a frequency sweep."""
     rows = []
+    max_cutoff = max(cutoffs) if cutoffs else 1.0
     for cutoff in cutoffs:
-        score = base_score + 0.1 * cutoff  # monotonically increasing
+        # Normalize so scores stay in [0, 1] even for Hz-scale cutoffs
+        score = base_score + 0.1 * (cutoff / max_cutoff)  # monotonically increasing
         rows.append(
             {
                 "llm_model": llm_model,

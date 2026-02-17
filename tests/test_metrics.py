@@ -179,3 +179,163 @@ class TestBootstrapAlignment:
             feats_A, feats_B, metric_with_kwarg, n_bootstrap=50, topk=10
         )
         assert isinstance(result["score"], float)
+
+    def test_bootstrap_determinism(self, sample_features):
+        """H2: Same seed must produce identical results across two calls."""
+        from src.utils.metrics import bootstrap_alignment, AlignmentMetrics
+
+        feats_A, feats_B = sample_features
+
+        result1 = bootstrap_alignment(
+            feats_A,
+            feats_B,
+            AlignmentMetrics.mutual_knn,
+            n_bootstrap=100,
+            seed=42,
+            topk=5,
+        )
+        result2 = bootstrap_alignment(
+            feats_A,
+            feats_B,
+            AlignmentMetrics.mutual_knn,
+            n_bootstrap=100,
+            seed=42,
+            topk=5,
+        )
+
+        assert result1["score"] == result2["score"]
+        assert result1["ci_low"] == result2["ci_low"]
+        assert result1["ci_high"] == result2["ci_high"]
+        assert result1["scores"] == result2["scores"]
+
+
+class TestMutualKnnEdgeCases:
+    """Edge-case tests for mutual_knn and compute_nearest_neighbors."""
+
+    def test_single_sample_returns_zero(self):
+        """C1: N=1 should return 0.0, not crash with division by zero."""
+        from src.utils.metrics import AlignmentMetrics
+
+        x = F.normalize(torch.randn(1, 32), dim=-1)
+        score = AlignmentMetrics.mutual_knn(x, x, topk=10)
+        assert score == 0.0
+
+    def test_two_samples(self):
+        """N=2 with topk=10 should clamp topk to 1 and return a finite score."""
+        from src.utils.metrics import AlignmentMetrics
+
+        torch.manual_seed(0)
+        x = F.normalize(torch.randn(2, 32), dim=-1)
+        score = AlignmentMetrics.mutual_knn(x, x, topk=10)
+        assert isinstance(score, float)
+        assert 0.0 <= score <= 1.0
+
+    def test_nan_input_raises(self):
+        """H3: NaN in features should raise an AssertionError."""
+        from src.utils.metrics import compute_nearest_neighbors
+
+        feats = torch.randn(10, 8)
+        feats[3, 5] = float("nan")
+        with pytest.raises(AssertionError, match="Non-finite"):
+            compute_nearest_neighbors(feats, topk=5)
+
+    def test_inf_input_raises(self):
+        """H3: Inf in features should raise an AssertionError."""
+        from src.utils.metrics import compute_nearest_neighbors
+
+        feats = torch.randn(10, 8)
+        feats[0, 0] = float("inf")
+        with pytest.raises(AssertionError, match="Non-finite"):
+            compute_nearest_neighbors(feats, topk=5)
+
+
+class TestHsicUnbiasedEdgeCases:
+    """Edge cases for hsic_unbiased."""
+
+    def test_m_equals_3_returns_zero(self):
+        """C2: m=3 would cause division by zero; should return 0."""
+        from src.utils.metrics import hsic_unbiased
+
+        K = torch.eye(3)
+        L = torch.eye(3)
+        result = hsic_unbiased(K, L)
+        assert result.item() == pytest.approx(0.0)
+
+    def test_m_equals_2_returns_zero(self):
+        from src.utils.metrics import hsic_unbiased
+
+        K = torch.eye(2)
+        L = torch.eye(2)
+        result = hsic_unbiased(K, L)
+        assert result.item() == pytest.approx(0.0)
+
+    def test_m_equals_4_returns_finite(self):
+        """m=4 is the smallest valid size — should return a finite value."""
+        from src.utils.metrics import hsic_unbiased
+
+        torch.manual_seed(0)
+        K = torch.randn(4, 4)
+        K = K @ K.T  # make symmetric PSD
+        L = torch.randn(4, 4)
+        L = L @ L.T
+        result = hsic_unbiased(K, L)
+        assert torch.isfinite(result)
+
+
+class TestSafeNormalize:
+    """C3: Tests for _safe_normalize in alignment scripts."""
+
+    def test_zero_vector_produces_finite(self):
+        """Zero-vector input should NOT produce NaN."""
+        from run_align_filtered import _safe_normalize
+
+        x = torch.zeros(5, 32)
+        result = _safe_normalize(x)
+        assert torch.isfinite(result).all(), (
+            "NaN/inf found after _safe_normalize on zero input"
+        )
+
+    def test_zero_vector_is_unit_normalized(self):
+        """After safe normalization, even zero-input rows should have unit norm."""
+        from run_align_filtered import _safe_normalize
+
+        x = torch.zeros(3, 16)
+        result = _safe_normalize(x)
+        norms = result.norm(p=2, dim=-1)
+        assert torch.allclose(norms, torch.ones(3), atol=1e-5)
+
+    def test_normal_vectors_unchanged(self):
+        """Non-zero vectors should be normalized identically to F.normalize."""
+        from run_align_filtered import _safe_normalize
+
+        torch.manual_seed(42)
+        x = torch.randn(10, 32)
+        result = _safe_normalize(x)
+        expected = F.normalize(x, p=2, dim=-1)
+        assert torch.allclose(result, expected, atol=1e-6)
+
+    def test_mixed_zero_and_nonzero(self):
+        """Mix of zero and non-zero rows: non-zero rows unaffected, zero rows finite."""
+        from run_align_filtered import _safe_normalize
+
+        torch.manual_seed(42)
+        x = torch.randn(5, 16)
+        x[2] = 0.0  # make one row zero
+        x[4] = 0.0  # make another zero
+        result = _safe_normalize(x)
+        assert torch.isfinite(result).all()
+        # Non-zero rows should match F.normalize
+        expected = F.normalize(x[:2], p=2, dim=-1)
+        assert torch.allclose(result[:2], expected, atol=1e-6)
+
+    def test_emits_warning_on_zero_vector(self):
+        """Should emit a warning when zero vectors are detected."""
+        import warnings
+        from run_align_filtered import _safe_normalize
+
+        x = torch.zeros(2, 8)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            _safe_normalize(x)
+            zero_warnings = [x for x in w if "zero-vector" in str(x.message)]
+            assert len(zero_warnings) >= 1

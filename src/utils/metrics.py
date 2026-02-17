@@ -76,6 +76,10 @@ class AlignmentMetrics:
         n = knn_A.shape[0]
         topk = knn_A.shape[1]
 
+        # Guard: topk=0 when N<=1 — no neighbors to compare
+        if topk == 0:
+            return 0.0
+
         # Create a range tensor for indexing
         range_tensor = torch.arange(n, device=knn_A.device).unsqueeze(1)
 
@@ -236,6 +240,10 @@ def hsic_unbiased(K, L):
     """
     m = K.shape[0]
 
+    # Guard: formula has m*(m-3) denominator — undefined for m<=3
+    if m <= 3:
+        return torch.tensor(0.0, dtype=K.dtype, device=K.device)
+
     # Zero out the diagonal elements of K and L
     K_tilde = K.clone().fill_diagonal_(0)
     L_tilde = L.clone().fill_diagonal_(0)
@@ -281,11 +289,17 @@ def compute_nearest_neighbors(feats, topk=1):
         knn: a torch tensor of shape N x topk
     """
     assert feats.ndim == 2, f"Expected feats to be 2D, got {feats.ndim}"
-    # Clamp topk so we never request more neighbors than exist (N-1 excluding self)
-    topk = min(topk, feats.shape[0] - 1)
-    knn = (
-        (feats @ feats.T).fill_diagonal_(-1e8).argsort(dim=1, descending=True)[:, :topk]
+    assert torch.isfinite(feats).all(), (
+        "Non-finite values in features — check for NaN/inf in embeddings"
     )
+    N = feats.shape[0]
+    # Clamp topk so we never request more neighbors than exist (N-1 excluding self)
+    topk = min(topk, max(N - 1, 0))
+    if topk <= 0:
+        return torch.empty(N, 0, dtype=torch.long, device=feats.device)
+    sim = (feats @ feats.T).fill_diagonal_(-1e8)
+    # Use topk instead of full argsort for O(N*k) vs O(N*N*logN) per row
+    _, knn = torch.topk(sim, k=topk, dim=1, largest=True, sorted=True)
     return knn
 
 

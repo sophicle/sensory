@@ -314,6 +314,56 @@ class TestImageFilters:
         assert result.shape == odd_img.shape
         assert torch.isfinite(result).all()
 
+    def test_highpass_preserves_rms(self, sample_image_tensor):
+        """H1: RMS after energy normalization should match input within 1%."""
+        from src.frequency.image_filters import fft2_highpass
+
+        orig_rms = sample_image_tensor.pow(2).mean().sqrt().item()
+        result = fft2_highpass(sample_image_tensor, cutoff=0.3)
+        filt_rms = result.pow(2).mean().sqrt().item()
+
+        assert abs(filt_rms - orig_rms) / (orig_rms + 1e-10) < 0.01, (
+            f"Highpass RMS mismatch: orig={orig_rms:.6f}, filtered={filt_rms:.6f}"
+        )
+
+    def test_magnitude_only_preserves_rms(self, sample_image_tensor):
+        """H1: magnitude_only reconstruction should preserve RMS."""
+        from src.frequency.image_filters import reconstruct_magnitude_only
+
+        torch.manual_seed(42)
+        orig_rms = sample_image_tensor.pow(2).mean().sqrt().item()
+        result = reconstruct_magnitude_only(sample_image_tensor)
+        filt_rms = result.pow(2).mean().sqrt().item()
+
+        assert abs(filt_rms - orig_rms) / (orig_rms + 1e-10) < 0.01, (
+            f"magnitude_only RMS mismatch: orig={orig_rms:.6f}, result={filt_rms:.6f}"
+        )
+
+    def test_phase_only_preserves_rms(self, sample_image_tensor):
+        """H1: phase_only reconstruction should preserve RMS."""
+        from src.frequency.image_filters import reconstruct_phase_only
+
+        orig_rms = sample_image_tensor.pow(2).mean().sqrt().item()
+        result = reconstruct_phase_only(sample_image_tensor)
+        filt_rms = result.pow(2).mean().sqrt().item()
+
+        assert abs(filt_rms - orig_rms) / (orig_rms + 1e-10) < 0.01, (
+            f"phase_only RMS mismatch: orig={orig_rms:.6f}, result={filt_rms:.6f}"
+        )
+
+    def test_phase_scrambled_preserves_rms(self, sample_image_tensor):
+        """H1: phase_scrambled reconstruction should preserve RMS."""
+        from src.frequency.image_filters import reconstruct_phase_scrambled
+
+        torch.manual_seed(42)
+        orig_rms = sample_image_tensor.pow(2).mean().sqrt().item()
+        result = reconstruct_phase_scrambled(sample_image_tensor)
+        filt_rms = result.pow(2).mean().sqrt().item()
+
+        assert abs(filt_rms - orig_rms) / (orig_rms + 1e-10) < 0.01, (
+            f"phase_scrambled RMS mismatch: orig={orig_rms:.6f}, result={filt_rms:.6f}"
+        )
+
     def test_gaussian_blur_matched_cutoff_zero(self):
         """F3: gaussian_blur_matched should not crash on cutoff=0."""
         from src.frequency.image_filters import gaussian_blur_matched
@@ -375,6 +425,18 @@ class TestAudioFilters:
 
         result = stft_highpass(sample_waveform, sr=16000, cutoff_hz=1000)
         assert result.shape == sample_waveform.shape
+
+    def test_stft_highpass_preserves_rms(self, sample_waveform):
+        """H1: Audio highpass should preserve RMS after energy normalization."""
+        from src.frequency.audio_filters import stft_highpass
+
+        orig_rms = sample_waveform.pow(2).mean().sqrt().item()
+        result = stft_highpass(sample_waveform, sr=16000, cutoff_hz=1000)
+        filt_rms = result.pow(2).mean().sqrt().item()
+
+        assert abs(filt_rms - orig_rms) / (orig_rms + 1e-10) < 0.01, (
+            f"Audio highpass RMS mismatch: orig={orig_rms:.6f}, filtered={filt_rms:.6f}"
+        )
 
     def test_butterworth_bandpass(self, sample_waveform):
         """Butterworth filter should produce valid output of same shape."""
