@@ -276,6 +276,62 @@ def reconstruct_magnitude_only_audio(
     return result.to(original_dtype)
 
 
+def reconstruct_phase_scrambled_audio(
+    waveform: torch.Tensor, sr: int, n_fft: int = 1024, hop_length: int = 512
+) -> torch.Tensor:
+    """
+    Reconstruct waveform keeping original STFT magnitude but randomly permuting
+    phase values across all frequency-time bins.
+
+    Tests whether the specific pattern of spectro-temporal phase relationships
+    matters for audio encoder representations, complementing magnitude_only
+    (which uses Griffin-Lim iterative phase estimation).
+
+    Args:
+        waveform: (1, T) float tensor.
+        sr: Sample rate.
+        n_fft: FFT window size.
+        hop_length: Hop length.
+
+    Returns:
+        Reconstructed waveform (1, T), energy-normalized.
+    """
+    original_dtype = waveform.dtype
+    device = waveform.device
+    x = waveform.float()
+    orig_len = x.shape[-1]
+
+    if x.ndim == 2:
+        x_1d = x.squeeze(0)
+    else:
+        x_1d = x
+
+    window = torch.hann_window(n_fft, device=device)
+    X = torch.stft(
+        x_1d, n_fft=n_fft, hop_length=hop_length, window=window, return_complex=True
+    )
+    # X shape: (n_fft//2 + 1, T_frames) — onesided, so ISTFT produces real output
+
+    magnitude = X.abs()
+    phase = X.angle()
+
+    # Scramble phase: flatten, permute, reshape
+    orig_shape = phase.shape
+    flat_phase = phase.reshape(-1)
+    perm = torch.randperm(flat_phase.numel(), device=device)
+    scrambled_phase = flat_phase[perm].reshape(orig_shape)
+
+    X_new = magnitude * torch.exp(1j * scrambled_phase)
+
+    result = torch.istft(
+        X_new, n_fft=n_fft, hop_length=hop_length, window=window, length=orig_len
+    )
+
+    result = result.unsqueeze(0)
+    result = energy_normalize_audio(result, waveform.float().to(device))
+    return result.to(original_dtype)
+
+
 def reconstruct_phase_only_audio(
     waveform: torch.Tensor, sr: int, n_fft: int = 1024, hop_length: int = 512
 ) -> torch.Tensor:

@@ -206,6 +206,8 @@ def plot_frequency_curves(df, output_dir, direction="lowpass"):
             label = modality.capitalize()
 
             ax.plot(cutoffs, scores, "o-", color=color, label=label, markersize=4)
+            # NOTE: ci_low/ci_high are absolute 95% bootstrap CI bounds,
+            # NOT ±1 SE. Paper text should say "95% bootstrap CI".
             ax.fill_between(cutoffs, ci_lo, ci_hi, alpha=0.2, color=color)
 
             ax.set_title(f"{llm_model.upper()} — {modality.capitalize()}")
@@ -239,13 +241,11 @@ def plot_frequency_curves(df, output_dir, direction="lowpass"):
 
 def plot_gap_decomposition(df, output_dir):
     """
-    Plot gap decomposition: per-modality lowpass alignment curves + Δ(original).
+    Plot gap decomposition: per-modality lowpass alignment curves + Δ(α).
 
-    F1 fix: Vision and audio use different cutoff scales (normalized vs Hz),
-    so we plot each modality's lowpass curve in its own subplot row, and show
-    Δ(original) = vis_score − aud_score as a reference annotation. The plan's
-    Δ(α) at every cutoff requires cutoff-scale alignment (not possible with
-    different scales), so we show per-modality curves and Δ at the original.
+    Three rows: vision lowpass, audio lowpass, Δ(α) on normalized frequency.
+    Vision and audio use different cutoff scales (normalized vs Hz), so the
+    third row maps both to a common [0, 1] normalized scale via interpolation.
 
     Returns:
         Path to the saved PDF, or None if insufficient data.
@@ -262,13 +262,12 @@ def plot_gap_decomposition(df, output_dir):
     if not llm_models:
         return None
 
-    # Two rows: vision and audio. Columns: per LLM.
-    modalities = ["vision", "audio"]
+    # Three rows: vision, audio, Δ(α). Columns: per LLM.
     n_models = max(len(llm_models), 1)
     fig, axes = plt.subplots(
-        2,
+        3,
         n_models,
-        figsize=(5 * n_models, 8),
+        figsize=(5 * n_models, 12),
         squeeze=False,
     )
 
@@ -293,6 +292,12 @@ def plot_gap_decomposition(df, output_dir):
             v_half = (vis_orig.iloc[0]["ci_high"] - vis_orig.iloc[0]["ci_low"]) / 2
             a_half = (aud_orig.iloc[0]["ci_high"] - aud_orig.iloc[0]["ci_low"]) / 2
             delta_ci_width = np.sqrt(v_half**2 + a_half**2)
+
+        # --- Rows 0-1: per-modality lowpass curves ---
+        vis_cutoffs_norm = None
+        vis_scores_arr = None
+        aud_cutoffs_norm = None
+        aud_scores_arr = None
 
         for mod_idx, (modality, color) in enumerate(
             [("vision", PALETTE["vision"]), ("audio", PALETTE["audio"])]
@@ -372,6 +377,88 @@ def plot_gap_decomposition(df, output_dir):
             ax.legend(loc="best", fontsize=8)
             ax.set_ylim(bottom=0)
 
+            # Stash normalized cutoffs for Δ(α) subplot
+            if modality == "vision":
+                vis_cutoffs_norm = cutoffs  # already [0, 1]
+                vis_scores_arr = scores
+            elif modality == "audio":
+                aud_max = cutoffs.max()
+                aud_cutoffs_norm = (
+                    cutoffs / aud_max if aud_max > 1.0 else cutoffs
+                )
+                aud_scores_arr = scores
+
+        # --- Row 2: Δ(α) on normalized frequency scale ---
+        ax_delta = axes[2][ax_idx]
+        if (
+            vis_cutoffs_norm is not None
+            and aud_cutoffs_norm is not None
+            and len(vis_cutoffs_norm) >= 2
+            and len(aud_cutoffs_norm) >= 2
+        ):
+            # Compute common interpolation grid in overlap range
+            lo = max(vis_cutoffs_norm.min(), aud_cutoffs_norm.min())
+            hi = min(vis_cutoffs_norm.max(), aud_cutoffs_norm.max())
+            if hi > lo:
+                alpha_grid = np.linspace(lo, hi, 50)
+                vis_interp = np.interp(alpha_grid, vis_cutoffs_norm, vis_scores_arr)
+                aud_interp = np.interp(alpha_grid, aud_cutoffs_norm, aud_scores_arr)
+                delta_alpha = vis_interp - aud_interp
+
+                ax_delta.plot(
+                    alpha_grid, delta_alpha, "k-", linewidth=1.5, label="Δ(α)"
+                )
+                ax_delta.axhline(0, color="gray", linestyle="--", linewidth=0.5)
+                ax_delta.fill_between(
+                    alpha_grid,
+                    delta_alpha,
+                    0,
+                    where=delta_alpha > 0,
+                    alpha=0.15,
+                    color=PALETTE["vision"],
+                    label="Vision > Audio",
+                )
+                ax_delta.fill_between(
+                    alpha_grid,
+                    delta_alpha,
+                    0,
+                    where=delta_alpha <= 0,
+                    alpha=0.15,
+                    color=PALETTE["audio"],
+                    label="Audio > Vision",
+                )
+                if delta_orig is not None:
+                    ax_delta.axhline(
+                        delta_orig,
+                        color="red",
+                        linestyle=":",
+                        linewidth=1,
+                        label=f"Δ(orig)={delta_orig:.3f}",
+                    )
+            else:
+                ax_delta.text(
+                    0.5,
+                    0.5,
+                    "No overlapping frequency range",
+                    ha="center",
+                    va="center",
+                    transform=ax_delta.transAxes,
+                )
+        else:
+            ax_delta.text(
+                0.5,
+                0.5,
+                "Insufficient data for Δ(α)",
+                ha="center",
+                va="center",
+                transform=ax_delta.transAxes,
+            )
+
+        ax_delta.set_title(f"{llm_model.upper()} — Gap Δ(α)")
+        ax_delta.set_xlabel("Normalized frequency (α)")
+        ax_delta.set_ylabel("Δ = Vision − Audio alignment")
+        ax_delta.legend(loc="best", fontsize=8)
+
     if not has_data:
         plt.close(fig)
         return None
@@ -444,6 +531,8 @@ def plot_phase_magnitude(df, output_dir):
                 if not cond_data.empty:
                     row = cond_data.iloc[0]
                     scores.append(row["score"])
+                    # NOTE: ci_low/ci_high are absolute 95% bootstrap CI
+                    # bounds. Subtracting score gives asymmetric error bars.
                     ci_lo.append(max(0, row["score"] - row["ci_low"]))
                     ci_hi.append(max(0, row["ci_high"] - row["score"]))
                 else:
@@ -614,91 +703,176 @@ def plot_spectrogram_triangle(df, output_dir, triangle_df=None):
 
 def plot_controls(df, output_dir):
     """
-    Compare alignment for lowpass, blur, and shuffle interventions.
+    Compare alignment for control interventions vs frequency-specific filtering.
+
+    Two rows:
+    - Vision (top): lowpass, Gaussian blur, energy-matched shuffle, original
+    - Audio (bottom): lowpass, time-reversed, original
+
     Demonstrates frequency-specific filtering != generic degradation.
 
     Returns:
         Path to the saved PDF, or None if no data.
     """
-    mask = (
+    # Vision controls
+    vis_mask = (
         (df["metric"] == "mutual_knn")
         & (df["layer"].astype(str) == "mean")
         & (df["modality"] == "vision")
         & (df["intervention_type"].isin(["lowpass", "blur", "shuffle", "original"]))
     )
-    sub = df[mask].copy()
+    vis_sub = df[vis_mask].copy()
 
-    if sub.empty:
+    # Audio controls
+    aud_mask = (
+        (df["metric"] == "mutual_knn")
+        & (df["layer"].astype(str) == "mean")
+        & (df["modality"] == "audio")
+        & (df["intervention_type"].isin(["lowpass", "time_reversed", "original"]))
+    )
+    aud_sub = df[aud_mask].copy()
+
+    if vis_sub.empty and aud_sub.empty:
         return None
 
-    sub["cutoff"] = sub["intervention_param"].apply(parse_cutoff)
+    all_data = pd.concat([vis_sub, aud_sub], ignore_index=True)
+    all_data["cutoff"] = all_data["intervention_param"].apply(parse_cutoff)
 
-    llm_models = sorted(sub["llm_model"].unique())
-    n_models = max(len(llm_models), 1)
-    fig, axes = plt.subplots(1, n_models, figsize=(5 * n_models, 4), squeeze=False)
-    axes = axes.flatten()
+    all_llms = sorted(all_data["llm_model"].unique())
+    n_models = max(len(all_llms), 1)
 
-    intervention_colors = {
+    # Two rows (vision, audio) × N columns (LLMs)
+    fig, axes = plt.subplots(2, n_models, figsize=(5 * n_models, 8), squeeze=False)
+
+    vis_colors = {
         "lowpass": "#4C72B0",
         "blur": "#55A868",
         "shuffle": "#C44E52",
         "original": "#8172B3",
     }
+    aud_colors = {
+        "lowpass": "#DD8452",
+        "time_reversed": "#C44E52",
+        "original": "#8172B3",
+    }
 
-    for ax_idx, llm_model in enumerate(llm_models):
-        ax = axes[ax_idx]
-        model_data = sub[sub["llm_model"] == llm_model]
+    for ax_idx, llm_model in enumerate(all_llms):
+        # --- Vision row (top) ---
+        ax_vis = axes[0][ax_idx]
+        vis_model = vis_sub[vis_sub["llm_model"] == llm_model].copy()
+        vis_model["cutoff"] = vis_model["intervention_param"].apply(parse_cutoff)
 
-        for interv in ["lowpass", "blur"]:
-            idata = model_data[model_data["intervention_type"] == interv].copy()
-            if idata.empty:
-                continue
-            idata = idata.sort_values("cutoff")
-            color = intervention_colors.get(interv, "gray")
-            ax.plot(
-                idata["cutoff"].values,
-                idata["score"].values,
-                "o-",
-                color=color,
-                label=interv.capitalize(),
-                markersize=4,
+        if not vis_model.empty:
+            for interv in ["lowpass", "blur"]:
+                idata = vis_model[vis_model["intervention_type"] == interv].copy()
+                if idata.empty:
+                    continue
+                idata = idata.sort_values("cutoff")
+                color = vis_colors.get(interv, "gray")
+                ax_vis.plot(
+                    idata["cutoff"].values,
+                    idata["score"].values,
+                    "o-",
+                    color=color,
+                    label=interv.capitalize(),
+                    markersize=4,
+                )
+                ax_vis.fill_between(
+                    idata["cutoff"].values,
+                    idata["ci_low"].values,
+                    idata["ci_high"].values,
+                    alpha=0.2,
+                    color=color,
+                )
+
+            shuffle_data = vis_model[vis_model["intervention_type"] == "shuffle"]
+            if not shuffle_data.empty:
+                s = shuffle_data.iloc[0]["score"]
+                ax_vis.axhline(
+                    s,
+                    color=vis_colors["shuffle"],
+                    linestyle="--",
+                    label=f"Shuffle ({s:.3f})",
+                )
+
+            orig_data = vis_model[vis_model["intervention_type"] == "original"]
+            if not orig_data.empty:
+                s = orig_data.iloc[0]["score"]
+                ax_vis.axhline(
+                    s,
+                    color=vis_colors["original"],
+                    linestyle=":",
+                    label=f"Original ({s:.3f})",
+                )
+        else:
+            ax_vis.text(
+                0.5, 0.5, "No vision data",
+                ha="center", va="center", transform=ax_vis.transAxes,
             )
-            ax.fill_between(
-                idata["cutoff"].values,
-                idata["ci_low"].values,
-                idata["ci_high"].values,
-                alpha=0.2,
-                color=color,
+
+        ax_vis.set_title(f"{llm_model.upper()} — Vision")
+        ax_vis.set_xlabel("Frequency cutoff (normalized)")
+        ax_vis.set_ylabel("Mutual k-NN alignment")
+        ax_vis.set_xscale("log")
+        ax_vis.legend(loc="best", fontsize=8)
+        ax_vis.set_ylim(bottom=0)
+
+        # --- Audio row (bottom) ---
+        ax_aud = axes[1][ax_idx]
+        aud_model = aud_sub[aud_sub["llm_model"] == llm_model].copy()
+        aud_model["cutoff"] = aud_model["intervention_param"].apply(parse_cutoff)
+
+        if not aud_model.empty:
+            lp_data = aud_model[aud_model["intervention_type"] == "lowpass"].copy()
+            if not lp_data.empty:
+                lp_data = lp_data.sort_values("cutoff")
+                ax_aud.plot(
+                    lp_data["cutoff"].values,
+                    lp_data["score"].values,
+                    "o-",
+                    color=aud_colors["lowpass"],
+                    label="Lowpass",
+                    markersize=4,
+                )
+                ax_aud.fill_between(
+                    lp_data["cutoff"].values,
+                    lp_data["ci_low"].values,
+                    lp_data["ci_high"].values,
+                    alpha=0.2,
+                    color=aud_colors["lowpass"],
+                )
+
+            tr_data = aud_model[aud_model["intervention_type"] == "time_reversed"]
+            if not tr_data.empty:
+                s = tr_data.iloc[0]["score"]
+                ax_aud.axhline(
+                    s,
+                    color=aud_colors["time_reversed"],
+                    linestyle="--",
+                    label=f"Time-reversed ({s:.3f})",
+                )
+
+            orig_data = aud_model[aud_model["intervention_type"] == "original"]
+            if not orig_data.empty:
+                s = orig_data.iloc[0]["score"]
+                ax_aud.axhline(
+                    s,
+                    color=aud_colors["original"],
+                    linestyle=":",
+                    label=f"Original ({s:.3f})",
+                )
+        else:
+            ax_aud.text(
+                0.5, 0.5, "No audio data",
+                ha="center", va="center", transform=ax_aud.transAxes,
             )
 
-        # Shuffle as horizontal line (no cutoff parameter)
-        shuffle_data = model_data[model_data["intervention_type"] == "shuffle"]
-        if not shuffle_data.empty:
-            shuffle_score = shuffle_data.iloc[0]["score"]
-            ax.axhline(
-                shuffle_score,
-                color=intervention_colors["shuffle"],
-                linestyle="--",
-                label=f"Shuffle ({shuffle_score:.3f})",
-            )
-
-        # Original as horizontal line
-        orig_data = model_data[model_data["intervention_type"] == "original"]
-        if not orig_data.empty:
-            orig_score = orig_data.iloc[0]["score"]
-            ax.axhline(
-                orig_score,
-                color=intervention_colors["original"],
-                linestyle=":",
-                label=f"Original ({orig_score:.3f})",
-            )
-
-        ax.set_title(llm_model.upper())
-        ax.set_xlabel("Frequency cutoff (normalized)")
-        ax.set_ylabel("Mutual k-NN alignment")
-        ax.set_xscale("log")  # F13: log scale for consistency with other figures
-        ax.legend(loc="best", fontsize=8)
-        ax.set_ylim(bottom=0)
+        ax_aud.set_title(f"{llm_model.upper()} — Audio")
+        ax_aud.set_xlabel("Frequency cutoff (Hz)")
+        ax_aud.set_ylabel("Mutual k-NN alignment")
+        ax_aud.set_xscale("log")
+        ax_aud.legend(loc="best", fontsize=8)
+        ax_aud.set_ylim(bottom=0)
 
     fig.suptitle("Control Suite: Frequency Filtering vs Generic Degradation", y=1.02)
     fig.tight_layout()
@@ -761,10 +935,14 @@ def compute_summary_statistics(df, output_path):
             row["original_score"] = orig.iloc[0]["score"]
             row["original_ci_low"] = orig.iloc[0]["ci_low"]
             row["original_ci_high"] = orig.iloc[0]["ci_high"]
+            row["original_bootstrap_std"] = orig.iloc[0].get(
+                "bootstrap_std", float("nan")
+            )
         else:
             row["original_score"] = float("nan")
             row["original_ci_low"] = float("nan")
             row["original_ci_high"] = float("nan")
+            row["original_bootstrap_std"] = float("nan")
 
         # Lowpass sweep data
         sweep = group_df[
@@ -779,6 +957,18 @@ def compute_summary_statistics(df, output_path):
             # np.trapezoid is the NumPy 2.0+ replacement for np.trapz
             _trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
             row["band_auc"] = float(_trapz(scores, cutoffs))
+
+            # Effect size: maximum relative alignment drop from lowpass filtering
+            row["min_lowpass_score"] = float(scores.min())
+            if (
+                not np.isnan(row["original_score"])
+                and row["original_score"] > 0
+            ):
+                row["effect_size"] = (
+                    row["original_score"] - float(scores.min())
+                ) / row["original_score"]
+            else:
+                row["effect_size"] = float("nan")
 
             # Alignment decay slope (linear regression)
             from scipy.stats import linregress
@@ -799,6 +989,8 @@ def compute_summary_statistics(df, output_path):
                 row["decay_r2"] = float("nan")
         else:
             row["band_auc"] = float("nan")
+            row["min_lowpass_score"] = float("nan")
+            row["effect_size"] = float("nan")
             row["decay_slope"] = float("nan")
             row["decay_intercept"] = float("nan")
             row["decay_r2"] = float("nan")
@@ -837,7 +1029,10 @@ def compute_summary_statistics(df, output_path):
                         - np.sqrt(v_half**2 + a_half**2),
                         "original_ci_high": (v_score - a_score)
                         + np.sqrt(v_half**2 + a_half**2),
+                        "original_bootstrap_std": float("nan"),
                         "band_auc": float("nan"),
+                        "min_lowpass_score": float("nan"),
+                        "effect_size": float("nan"),
                         "decay_slope": float("nan"),
                         "decay_intercept": float("nan"),
                         "decay_r2": float("nan"),

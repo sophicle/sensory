@@ -86,6 +86,18 @@ class TestParseIntervention:
         assert t == "spectrogram_highpass"
         assert abs(p["cutoff_hz"] - 4000.0) < 1e-9
 
+    def test_lowpass_butterworth(self):
+        t, p = self._parse("lowpass_butterworth_0.35")
+        assert t == "lowpass"
+        assert abs(p["cutoff"] - 0.35) < 1e-9
+        assert p["mode"] == "butterworth"
+
+    def test_highpass_butterworth(self):
+        t, p = self._parse("highpass_butterworth_0.20")
+        assert t == "highpass"
+        assert abs(p["cutoff"] - 0.20) < 1e-9
+        assert p["mode"] == "butterworth"
+
     def test_invalid_raises(self):
         from run_embed_filtered import parse_intervention
 
@@ -184,6 +196,23 @@ class TestApplyIntervention:
 
         with pytest.raises(ValueError, match="not supported for audio"):
             apply_intervention(sample_waveform, "shuffle", {}, "audio")
+
+    def test_audio_phase_scrambled(self, sample_waveform):
+        from run_embed_filtered import apply_intervention
+
+        torch.manual_seed(42)
+        result = apply_intervention(sample_waveform, "phase_scrambled", {}, "audio")
+        assert result.shape == sample_waveform.shape
+        assert torch.isfinite(result).all()
+
+    def test_vision_lowpass_butterworth(self, sample_image_tensor):
+        from run_embed_filtered import apply_intervention
+
+        result = apply_intervention(
+            sample_image_tensor, "lowpass", {"cutoff": 0.2, "mode": "butterworth"}, "vision"
+        )
+        assert result.shape == sample_image_tensor.shape
+        assert not torch.equal(result, sample_image_tensor)
 
     def test_spectrogram_on_vision_raises(self, sample_image_tensor):
         from run_embed_filtered import apply_intervention

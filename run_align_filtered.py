@@ -249,6 +249,13 @@ def main():
         default=None,
         help="Outlier clamping quantile (default: from config or 0.95).",
     )
+    parser.add_argument(
+        "--k_values",
+        type=str,
+        default=None,
+        help="Comma-separated k values for sensitivity ablation (e.g., '5,10,20'). "
+        "Overrides --k and runs alignment at each k value.",
+    )
     args = parser.parse_args()
 
     # Load config defaults and apply where CLI args were not provided
@@ -262,12 +269,20 @@ def main():
     if args.outlier_q is None:
         args.outlier_q = cfg.get("outlier_q", 0.95)
 
+    # Parse k_values (overrides --k if provided)
+    if args.k_values:
+        k_list = [int(x.strip()) for x in args.k_values.split(",")]
+    else:
+        k_list = [args.k]
+
     # Resolve device
     if args.device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     else:
         device = args.device
     print(f"Using device: {device}")
+    if len(k_list) > 1:
+        print(f"Running k-sensitivity ablation: k = {k_list}")
 
     llm_root = Path(args.llm_run_dir)
     filtered_root = Path(args.filtered_dir)
@@ -305,14 +320,13 @@ def main():
     if not filtered_subdirs:
         print(f"WARNING: No filtered subdirectories found in {filtered_root}")
 
-    total_pairs = len(llm_subdirs) * len(filtered_subdirs)
+    total_pairs = len(llm_subdirs) * len(filtered_subdirs) * len(k_list)
     pair_idx = 0
 
     for llm_subdir in llm_subdirs:
         llm_model, prompt_type = parse_llm_dirname(llm_subdir.name)
 
         for filtered_subdir in filtered_subdirs:
-            pair_idx += 1
             encoder, intervention_type, intervention_param = parse_filtered_dirname(
                 filtered_subdir.name
             )
@@ -321,56 +335,62 @@ def main():
             if intervention_type.startswith("spectrogram"):
                 modality = "spectrogram_bridge"
 
-            print(
-                f"[{pair_idx}/{total_pairs}] "
-                f"{encoder}/{intervention_type} vs {llm_model}/{prompt_type}"
-            )
-
-            try:
-                rows = compute_filtered_alignment(
-                    sensory_dir=filtered_subdir,
-                    llm_dir=llm_subdir,
-                    k=args.k,
-                    bootstrap_n=args.bootstrap_n,
-                    bootstrap_ci=args.bootstrap_ci,
-                    outlier_q=args.outlier_q,
-                    all_layers=args.all_layers,
-                    device=device,
-                )
-            except Exception as e:
-                print(f"  ERROR: {e}")
-                n_errors += 1
-                continue
-
-            if not rows:
-                print(f"  SKIPPED (insufficient overlap)")
-                continue
-
-            # Annotate rows with metadata
-            for row in rows:
-                row.update(
-                    {
-                        "llm_model": llm_model,
-                        "prompt_type": prompt_type,
-                        "dataset": dataset,
-                        "encoder": encoder,
-                        "modality": modality,
-                        "intervention_type": intervention_type,
-                        "intervention_param": intervention_param,
-                    }
-                )
-
-            results.extend(rows)
-            # Print summary for mean-layer mutual-kNN
-            mean_mknn = [
-                r for r in rows if r["layer"] == "mean" and r["metric"] == "mutual_knn"
-            ]
-            if mean_mknn:
-                s = mean_mknn[0]
+            for k_val in k_list:
+                pair_idx += 1
+                k_suffix = f" (k={k_val})" if len(k_list) > 1 else ""
                 print(
-                    f"  mutual_knn={s['score']:.4f} "
-                    f"[{s['ci_low']:.4f}, {s['ci_high']:.4f}]"
+                    f"[{pair_idx}/{total_pairs}] "
+                    f"{encoder}/{intervention_type} vs {llm_model}/{prompt_type}{k_suffix}"
                 )
+
+                try:
+                    rows = compute_filtered_alignment(
+                        sensory_dir=filtered_subdir,
+                        llm_dir=llm_subdir,
+                        k=k_val,
+                        bootstrap_n=args.bootstrap_n,
+                        bootstrap_ci=args.bootstrap_ci,
+                        outlier_q=args.outlier_q,
+                        all_layers=args.all_layers,
+                        device=device,
+                    )
+                except Exception as e:
+                    print(f"  ERROR: {e}")
+                    n_errors += 1
+                    continue
+
+                if not rows:
+                    print(f"  SKIPPED (insufficient overlap)")
+                    continue
+
+                # Annotate rows with metadata
+                for row in rows:
+                    row.update(
+                        {
+                            "llm_model": llm_model,
+                            "prompt_type": prompt_type,
+                            "dataset": dataset,
+                            "encoder": encoder,
+                            "modality": modality,
+                            "intervention_type": intervention_type,
+                            "intervention_param": intervention_param,
+                            "k": k_val,
+                        }
+                    )
+
+                results.extend(rows)
+                # Print summary for mean-layer mutual-kNN
+                mean_mknn = [
+                    r
+                    for r in rows
+                    if r["layer"] == "mean" and r["metric"] == "mutual_knn"
+                ]
+                if mean_mknn:
+                    s = mean_mknn[0]
+                    print(
+                        f"  mutual_knn={s['score']:.4f} "
+                        f"[{s['ci_low']:.4f}, {s['ci_high']:.4f}]"
+                    )
 
     elapsed = time.time() - t_start
 
@@ -379,8 +399,9 @@ def main():
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Add hyperparameters to each row for full reproducibility
+        # Note: row["k"] is already set per-iteration in the alignment loop
         for row in results:
-            row["k"] = args.k
+            row.setdefault("k", args.k)
             row["bootstrap_n"] = args.bootstrap_n
             row["bootstrap_ci"] = args.bootstrap_ci
             row["outlier_q"] = args.outlier_q

@@ -232,6 +232,19 @@ def synthetic_df():
         )
     )
 
+    # Audio control: time-reversed
+    rows.append(
+        _make_condition_row(
+            "audio",
+            "BEATs_iter3",
+            "qwen3_4b",
+            "hear_prompt",
+            "time_reversed",
+            0.35,
+            dataset="audiocaps",
+        )
+    )
+
     # Spectrogram conditions
     rows.append(
         _make_condition_row(
@@ -467,16 +480,55 @@ class TestPlotControls:
         assert result.exists()
         assert (tmp_path / "controls.png").exists()
 
-    def test_no_vision_data_returns_none(self, tmp_path):
+    def test_audio_only_produces_output(self, tmp_path):
+        """With only audio data, should still produce a figure."""
         rows = [
             _make_condition_row(
                 "audio",
                 "BEATs_iter3",
                 "qwen3_4b",
                 "hear_prompt",
+                "original",
+                0.40,
+                dataset="audiocaps",
+            ),
+            _make_condition_row(
+                "audio",
+                "BEATs_iter3",
+                "qwen3_4b",
+                "hear_prompt",
+                "time_reversed",
+                0.35,
+                dataset="audiocaps",
+            ),
+        ]
+        rows.extend(
+            _make_sweep_rows(
+                "audio",
+                "BEATs_iter3",
+                "qwen3_4b",
+                "hear_prompt",
                 "lowpass",
+                [500, 1000, 2000, 4000, 8000],
+                base_score=0.2,
+                dataset="audiocaps",
+            )
+        )
+        df = pd.DataFrame(rows)
+        result = plot_results.plot_controls(df, tmp_path)
+        assert result is not None
+
+    def test_no_data_returns_none(self, tmp_path):
+        """With no relevant data, should return None."""
+        rows = [
+            _make_condition_row(
+                "audio",
+                "BEATs_iter3",
+                "qwen3_4b",
+                "hear_prompt",
+                "magnitude_only",
                 0.4,
-                param="2000hz",
+                dataset="audiocaps",
             )
         ]
         df = pd.DataFrame(rows)
@@ -680,6 +732,31 @@ class TestComputeSummaryStatistics:
         assert computed_auc == pytest.approx(expected_auc, abs=0.001), (
             f"AUC {computed_auc:.4f} != expected {expected_auc:.4f}"
         )
+
+    def test_effect_size_present(self, synthetic_df, tmp_path):
+        """Effect size columns should be present in summary statistics."""
+        out_path = tmp_path / "summary_effect.csv"
+        result = plot_results.compute_summary_statistics(synthetic_df, out_path)
+        assert result is not None
+        assert "effect_size" in result.columns
+        assert "min_lowpass_score" in result.columns
+
+    def test_effect_size_bounded(self, synthetic_df, tmp_path):
+        """Effect size should be in [0, 1] for valid data."""
+        out_path = tmp_path / "summary_effect_bound.csv"
+        result = plot_results.compute_summary_statistics(synthetic_df, out_path)
+        assert result is not None
+        valid = result[~result["effect_size"].isna()]
+        for _, row in valid.iterrows():
+            assert 0 <= row["effect_size"] <= 1.0 + 1e-6
+            assert row["min_lowpass_score"] <= row["original_score"] + 1e-6
+
+    def test_bootstrap_std_present(self, synthetic_df, tmp_path):
+        """Bootstrap std column should be present in summary statistics."""
+        out_path = tmp_path / "summary_bstd.csv"
+        result = plot_results.compute_summary_statistics(synthetic_df, out_path)
+        assert result is not None
+        assert "original_bootstrap_std" in result.columns
 
     def test_gap_row_present(self, synthetic_df, tmp_path):
         """F4: Verify gap Δ row is present in summary statistics."""

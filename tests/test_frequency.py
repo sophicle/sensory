@@ -478,6 +478,30 @@ class TestAudioFilters:
         assert result.shape == sample_waveform.shape
         assert torch.isfinite(result).all()
 
+    def test_reconstruct_phase_scrambled_audio(self, sample_waveform):
+        from src.frequency.audio_filters import reconstruct_phase_scrambled_audio
+
+        torch.manual_seed(42)
+        result = reconstruct_phase_scrambled_audio(sample_waveform, sr=16000)
+        assert result.shape == sample_waveform.shape
+        assert torch.isfinite(result).all()
+
+    def test_reconstruct_phase_scrambled_audio_preserves_rms(self, sample_waveform):
+        from src.frequency.audio_filters import reconstruct_phase_scrambled_audio
+
+        torch.manual_seed(42)
+        orig_rms = sample_waveform.pow(2).mean().sqrt().item()
+        result = reconstruct_phase_scrambled_audio(sample_waveform, sr=16000)
+        filt_rms = result.pow(2).mean().sqrt().item()
+        assert abs(filt_rms - orig_rms) / (orig_rms + 1e-10) < 0.01
+
+    def test_reconstruct_phase_scrambled_audio_differs(self, sample_waveform):
+        from src.frequency.audio_filters import reconstruct_phase_scrambled_audio
+
+        torch.manual_seed(42)
+        result = reconstruct_phase_scrambled_audio(sample_waveform, sr=16000)
+        assert not torch.allclose(result, sample_waveform, atol=0.01)
+
     def test_stft_lowpass_preserves_passband(self, sample_waveform):
         """GAP-5: In-band energy should be preserved (not just zeroed) after lowpass."""
         from src.frequency.audio_filters import stft_lowpass
@@ -631,6 +655,7 @@ class TestModuleImports:
             decompose_stft_phase_magnitude,
             reconstruct_magnitude_only_audio,
             reconstruct_phase_only_audio,
+            reconstruct_phase_scrambled_audio,
             energy_normalize_audio,
         )
 

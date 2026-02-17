@@ -575,6 +575,44 @@ class TestFullPipeline:
         layers = df["layer"].unique()
         assert "mean" in layers
 
+    def test_k_values_flag(self, synthetic_dirs_multi_llm):
+        """Multiple k values should produce multiple result rows per condition."""
+        from run_align_filtered import main
+        import sys
+
+        dirs = synthetic_dirs_multi_llm
+        output_csv = dirs["tmp_path"] / "results" / "test_k_values.csv"
+
+        test_args = [
+            "run_align_filtered.py",
+            "--llm_run_dir",
+            str(dirs["llm_root"]),
+            "--filtered_dir",
+            str(dirs["filtered_root"]),
+            "--output",
+            str(output_csv),
+            "--k_values",
+            "5,10",
+            "--bootstrap_n",
+            "10",
+            "--device",
+            "cpu",
+        ]
+
+        original_argv = sys.argv
+        try:
+            sys.argv = test_args
+            main()
+        finally:
+            sys.argv = original_argv
+
+        assert output_csv.exists()
+        df = pd.read_csv(output_csv)
+
+        # 2 LLMs * 3 filtered * 2 k_values * 2 metrics = 24 rows
+        assert len(df) == 24, f"Expected 24 rows, got {len(df)}"
+        assert set(df["k"].unique()) == {5, 10}
+
 
 # =========================================================================
 # Test device fallback

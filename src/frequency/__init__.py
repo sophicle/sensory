@@ -24,6 +24,7 @@ from .audio_filters import (
     decompose_stft_phase_magnitude,
     reconstruct_magnitude_only_audio,
     reconstruct_phase_only_audio,
+    reconstruct_phase_scrambled_audio,
     energy_normalize_audio,
 )
 from .spectrogram import (

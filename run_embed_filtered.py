@@ -46,6 +46,7 @@ from src.frequency import (
     time_reverse,
     reconstruct_magnitude_only_audio,
     reconstruct_phase_only_audio,
+    reconstruct_phase_scrambled_audio,
     waveform_to_spectrogram_image,
 )
 from src.models.embedders import prepare_for_dino, encode_dino_from_tensor
@@ -119,6 +120,13 @@ def parse_intervention(intervention_str):
     m = re.match(r"^bandpass_([\d.]+)_([\d.]+)$", s)
     if m:
         return ("bandpass", {"low": float(m.group(1)), "high": float(m.group(2))})
+
+    # lowpass_butterworth_<val> / highpass_butterworth_<val> (image, Butterworth mode)
+    m = re.match(r"^(lowpass|highpass)_butterworth_([\d.]+)$", s)
+    if m:
+        direction = m.group(1)
+        cutoff = float(m.group(2))
+        return (direction, {"cutoff": cutoff, "mode": "butterworth"})
 
     # lowpass/highpass with hz suffix (audio)
     m = re.match(r"^(lowpass|highpass)_(\d+(?:\.\d+)?)hz$", s)
@@ -257,6 +265,7 @@ AUDIO_INTERVENTIONS = {
     "bandpass",
     "magnitude_only",
     "phase_only",
+    "phase_scrambled",
     "time_reversed",
     "original",
 }
@@ -321,9 +330,9 @@ def apply_intervention(
             )
         img = raw_input
         if intervention_type == "lowpass":
-            return fft2_lowpass(img, cutoff=params["cutoff"])
+            return fft2_lowpass(img, cutoff=params["cutoff"], mode=params.get("mode", "hard"))
         elif intervention_type == "highpass":
-            return fft2_highpass(img, cutoff=params["cutoff"])
+            return fft2_highpass(img, cutoff=params["cutoff"], mode=params.get("mode", "hard"))
         elif intervention_type == "bandpass":
             return fft2_bandpass(
                 img, low_cutoff=params["low"], high_cutoff=params["high"]
@@ -372,6 +381,8 @@ def apply_intervention(
             return reconstruct_magnitude_only_audio(wav, sr=sr)
         elif intervention_type == "phase_only":
             return reconstruct_phase_only_audio(wav, sr=sr)
+        elif intervention_type == "phase_scrambled":
+            return reconstruct_phase_scrambled_audio(wav, sr=sr)
         elif intervention_type == "time_reversed":
             return time_reverse(wav)
 

@@ -85,6 +85,15 @@ _run python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
     --intervention shuffle
 
 # ---------------------------------------------------------------------------
+# E1: Butterworth filter spot-check (images only — cross-validates hard filters)
+# ---------------------------------------------------------------------------
+echo "--- E1: Butterworth spot-check ---"
+for CUTOFF in 0.10 0.35 0.70; do
+    _run python run_embed_filtered.py --model facebook/dinov2-base --dataset wit \
+        --intervention "lowpass_butterworth_${CUTOFF}"
+done
+
+# ---------------------------------------------------------------------------
 # E2: Phase vs magnitude (images)
 # ---------------------------------------------------------------------------
 echo "--- E2: Phase vs magnitude (images) ---"
@@ -97,7 +106,7 @@ done
 # E2: Phase vs magnitude (audio)
 # ---------------------------------------------------------------------------
 echo "--- E2: Phase vs magnitude (audio) ---"
-for COND in magnitude_only phase_only; do
+for COND in magnitude_only phase_only phase_scrambled; do
     _run python run_embed_filtered.py --model beats/BEATs_iter3 --dataset audiocaps \
         --intervention "${COND}"
 done
