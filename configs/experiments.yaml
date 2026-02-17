@@ -1,16 +1,23 @@
 # Experiment configuration for Frequency-Resolved Kernel Alignment
 # for Cross-Modal Sensory Grounding
 
-# Shared settings
+# Shared settings — READ by run_align_filtered.py and run_align_triangle.py
 defaults:
-  k_values: [5, 10, 20, 50]
+  k_values: [5, 10, 20, 50]  # reference only; only primary_k is used
   primary_k: 10
   bootstrap_n: 1000
   bootstrap_ci: 0.95
-  generation_length: 128
+  generation_length: 128  # reference only; used by upstream run_embed.py, not filtered pipeline
   outlier_q: 0.95
 
-# Datasets
+# ---------------------------------------------------------------------------
+# REFERENCE SECTIONS — the sections below are NOT read by any pipeline script.
+# They document the experiment design for human readers. Actual values are
+# hardcoded in scripts/run_all_filtered_embeddings.sh and run_experiments.py.
+# Editing these fields will NOT change experiment behavior.
+# ---------------------------------------------------------------------------
+
+# Datasets (reference only — not read by pipeline scripts)
 datasets:
   vision:
     wit:
@@ -22,7 +29,7 @@ datasets:
       audio_dir: "downloads/audiocaps_data/audiocaps_raw_audio"
       n_samples: 975
 
-# Models
+# Models (reference only — LLM subdirs are hardcoded in run_experiments.py)
 models:
   llm:
     - name: "Qwen/Qwen3-4B"
@@ -36,13 +43,15 @@ models:
     - name: "beats/BEATs_iter3"
       short: "BEATs_iter3"
 
-# Prompt templates
+# Prompt templates (reference only — used by upstream run_embed.py, not filtered pipeline)
 prompts:
   see_prompt: "Imagine what it would look like to see: {caption}"
   hear_prompt: "Imagine what it would sound like to hear: {caption}"
   plain_prompt: "Imagine: {caption}"
 
 # Experiment E1: Frequency-band sweep
+# (reference only — cutoffs are hardcoded in scripts/run_all_filtered_embeddings.sh)
+# Note: 1.0 and 16000 are equivalent to "original" and are omitted from the sweep.
 E1_band_sweep:
   image_cutoffs: [0.05, 0.10, 0.20, 0.35, 0.50, 0.70, 1.0]
   audio_cutoffs_hz: [500, 1000, 2000, 4000, 8000, 16000]
@@ -50,7 +59,7 @@ E1_band_sweep:
   primary_filter_mode: "hard"
   directions: ["lowpass", "highpass"]
 
-# Experiment E2: Phase vs magnitude
+# Experiment E2: Phase vs magnitude (reference only)
 E2_phase_magnitude:
   conditions:
     - "original"
@@ -58,16 +67,16 @@ E2_phase_magnitude:
     - "phase_only"
     - "phase_scrambled"
 
-# Experiment E4: Spectrogram bridge
+# Experiment E4: Spectrogram bridge — READ by run_embed_filtered.py
 E4_spectrogram_bridge:
   n_mels: 128
   hop_length: 512
   n_fft: 1024
   target_size: 224
   colormap: "gray"
-  scaling: "log"  # log(1 + S)
+  scaling: "log"  # reference only; log1p is hardcoded in spectrogram.py
 
-# Experiment E5: Frequency-native encoders
+# Experiment E5: Frequency-native encoders (reference only — not yet implemented)
 E5_freq_native:
   encoders:
     - name: "gfnet-h-b"

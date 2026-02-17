@@ -595,3 +595,95 @@ class TestDevice:
         )
         assert len(rows) > 0
         assert all(isinstance(r["score"], float) for r in rows)
+
+
+# =========================================================================
+# Test original intervention vs baseline consistency (H5)
+# =========================================================================
+
+
+class TestOriginalVsBaseline:
+    """H5: Verify that filtered pipeline with 'original' intervention produces
+    scores consistent with the baseline alignment pipeline on identical data."""
+
+    def test_original_scores_match_direct_computation(self, synthetic_dirs):
+        """
+        Compute alignment two ways:
+        1. Via compute_filtered_alignment (filtered pipeline path)
+        2. Via direct metric computation on the same data
+
+        Scores must match exactly — both paths use the same embeddings.
+        """
+        from run_align_filtered import compute_filtered_alignment
+        from src.utils.align import load_pt_embeddings
+        from src.utils.alignment_helpers import (
+            process_sensory_embeddings,
+            process_llm_embeddings,
+            safe_normalize,
+        )
+        from src.utils.metrics import (
+            AlignmentMetrics,
+            bootstrap_alignment,
+            remove_outliers,
+        )
+
+        sensory_dir = synthetic_dirs["filtered_root"] / "dinov2-base_original"
+        llm_dir = synthetic_dirs["llm_root"] / "Qwen3_4B_tokens128_see_prompt"
+
+        # Path 1: filtered pipeline
+        filtered_rows = compute_filtered_alignment(
+            sensory_dir=sensory_dir,
+            llm_dir=llm_dir,
+            k=5,
+            bootstrap_n=50,
+            bootstrap_ci=0.95,
+            outlier_q=0.95,
+            device="cpu",
+        )
+        filtered_mknn = [r for r in filtered_rows if r["metric"] == "mutual_knn"]
+        assert len(filtered_mknn) > 0
+        filtered_score = filtered_mknn[0]["score"]
+
+        # Path 2: direct computation (mimicking baseline path)
+        sensory_emb = load_pt_embeddings(sensory_dir)
+        llm_emb = load_pt_embeddings(llm_dir)
+        sensory_processed = process_sensory_embeddings(sensory_emb)
+        llm_processed = process_llm_embeddings(llm_emb)
+
+        common_keys = sorted(set(sensory_processed) & set(llm_processed))
+        x = torch.stack([sensory_processed[k] for k in common_keys])
+        y_all = torch.stack([llm_processed[k] for k in common_keys])
+
+        x = remove_outliers(x.unsqueeze(1), 0.95).squeeze(1)
+        y_all = remove_outliers(y_all, 0.95)
+
+        x = safe_normalize(x)
+        y_mean = safe_normalize(y_all.mean(dim=1))
+
+        result = bootstrap_alignment(
+            x,
+            y_mean,
+            metric_fn=AlignmentMetrics.mutual_knn,
+            n_bootstrap=50,
+            ci=0.95,
+            seed=42,
+            topk=5,
+        )
+        direct_score = result["score"]
+
+        assert abs(filtered_score - direct_score) < 1e-6, (
+            f"Filtered pipeline score ({filtered_score:.6f}) differs from "
+            f"direct computation ({direct_score:.6f})"
+        )
+
+    def test_safe_normalize_matches_f_normalize_for_nonzero(self):
+        """safe_normalize should produce identical results to F.normalize for non-zero vectors."""
+        import torch.nn.functional as F
+        from src.utils.alignment_helpers import safe_normalize
+
+        x = torch.randn(20, 64)
+        result_safe = safe_normalize(x)
+        result_f = F.normalize(x, p=2, dim=-1)
+        assert torch.allclose(result_safe, result_f, atol=1e-6), (
+            "safe_normalize diverges from F.normalize on non-zero input"
+        )

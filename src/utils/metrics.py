@@ -342,7 +342,7 @@ def compute_distance(X, Y, dist_fn):
     return torch.tensor(distances)
 
 
-def remove_outliers(feats, q, exact=False, max_threshold=None):
+def remove_outliers(feats, q, exact=False):
     if q == 1:
         return feats
 
@@ -352,9 +352,6 @@ def remove_outliers(feats, q, exact=False, max_threshold=None):
     else:
         # quantile for element in the tensor and take the average
         q_val = torch.quantile(feats.abs().flatten(start_dim=1), q, dim=1).mean()
-
-    if max_threshold is not None:
-        max_threshold = max(max_threshold, q_val)
 
     return feats.clamp(-q_val, q_val)
 

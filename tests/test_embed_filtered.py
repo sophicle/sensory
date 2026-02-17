@@ -423,6 +423,166 @@ class TestEncode:
 
 
 # =========================================================================
+# Test load_raw_input
+# =========================================================================
+
+
+class TestLoadRawInput:
+    """H4: Tests for the raw input loading function."""
+
+    def test_vision_pil_to_tensor(self):
+        """WiT path: PIL image -> (3, H, W) float tensor in [0, 1]."""
+        from run_embed_filtered import load_raw_input
+        from PIL import Image
+        import numpy as np
+
+        # Create a synthetic 100x80 RGB image
+        arr = np.random.randint(0, 256, (80, 100, 3), dtype=np.uint8)
+        pil_img = Image.fromarray(arr)
+        sample = {"image": pil_img}
+
+        result = load_raw_input("wit", sample, {})
+
+        assert result.shape == (3, 80, 100)
+        assert result.dtype == torch.float32
+        assert result.min() >= 0.0
+        assert result.max() <= 1.0
+
+    def test_vision_rgba_converted_to_rgb(self):
+        """RGBA images should be converted to RGB without error."""
+        from run_embed_filtered import load_raw_input
+        from PIL import Image
+        import numpy as np
+
+        arr = np.random.randint(0, 256, (50, 50, 4), dtype=np.uint8)
+        pil_img = Image.fromarray(arr, mode="RGBA")
+        sample = {"image": pil_img}
+
+        result = load_raw_input("wit", sample, {})
+        assert result.shape[0] == 3  # should be RGB
+
+    def test_vision_grayscale_converted_to_rgb(self):
+        """Grayscale images should be converted to 3-channel RGB."""
+        from run_embed_filtered import load_raw_input
+        from PIL import Image
+        import numpy as np
+
+        arr = np.random.randint(0, 256, (40, 60), dtype=np.uint8)
+        pil_img = Image.fromarray(arr, mode="L")
+        sample = {"image": pil_img}
+
+        result = load_raw_input("wit", sample, {})
+        assert result.shape[0] == 3
+
+    def test_vision_pixel_values_correct(self):
+        """Pixel value 255 should map to 1.0, pixel value 0 to 0.0."""
+        from run_embed_filtered import load_raw_input
+        from PIL import Image
+        import numpy as np
+
+        # All-white image
+        arr = np.full((10, 10, 3), 255, dtype=np.uint8)
+        pil_img = Image.fromarray(arr)
+        sample = {"image": pil_img}
+
+        result = load_raw_input("wit", sample, {})
+        assert torch.allclose(result, torch.ones_like(result), atol=1e-6)
+
+    @staticmethod
+    def _save_wav(path, waveform_np, sr):
+        """Save a wav file using scipy (torchcodec not available in test venv)."""
+        import numpy as np
+        from scipy.io import wavfile
+
+        # wavfile expects (n_samples,) for mono or (n_samples, n_channels) for stereo
+        if waveform_np.ndim == 2:
+            # (channels, samples) -> (samples, channels) for scipy
+            waveform_np = waveform_np.T
+        # Clamp to [-1, 1] and convert to int16
+        waveform_np = np.clip(waveform_np, -1.0, 1.0)
+        waveform_int16 = (waveform_np * 32767).astype(np.int16)
+        wavfile.write(str(path), sr, waveform_int16)
+
+    @staticmethod
+    def _can_torchaudio_load():
+        """Check if torchaudio.load works (requires torchcodec in newer versions)."""
+        try:
+            import torchaudio
+            import tempfile, numpy as np
+            from scipy.io import wavfile
+
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+                wavfile.write(f.name, 16000, np.zeros(100, dtype=np.int16))
+                torchaudio.load(f.name)
+            return True
+        except (ImportError, Exception):
+            return False
+
+    def test_audio_returns_correct_shape(self, tmp_path):
+        """AudioCaps path: returns (1, T) mono tensor."""
+        if not self._can_torchaudio_load():
+            pytest.skip("torchaudio.load requires torchcodec (not in test venv)")
+        from run_embed_filtered import load_raw_input
+
+        sr = 16000
+        waveform = torch.randn(1, sr)
+        wav_path = tmp_path / "test_clip.wav"
+        self._save_wav(wav_path, waveform.numpy(), sr)
+
+        sample = {"file_name": "test_clip.wav"}
+        dataset_info = {"audio_dir": tmp_path}
+
+        result = load_raw_input("audiocaps", sample, dataset_info)
+        assert result.shape[0] == 1  # mono
+        assert result.ndim == 2
+        assert result.dtype == torch.float32
+
+    def test_audio_stereo_to_mono(self, tmp_path):
+        """Stereo audio should be averaged to mono."""
+        if not self._can_torchaudio_load():
+            pytest.skip("torchaudio.load requires torchcodec (not in test venv)")
+        from run_embed_filtered import load_raw_input
+
+        sr = 16000
+        waveform = torch.randn(2, sr)  # stereo
+        wav_path = tmp_path / "stereo.wav"
+        self._save_wav(wav_path, waveform.numpy(), sr)
+
+        sample = {"file_name": "stereo.wav"}
+        dataset_info = {"audio_dir": tmp_path}
+
+        result = load_raw_input("audiocaps", sample, dataset_info)
+        assert result.shape[0] == 1  # should be mono
+
+    def test_audio_resamples_to_16k(self, tmp_path):
+        """Audio at non-16kHz should be resampled."""
+        if not self._can_torchaudio_load():
+            pytest.skip("torchaudio.load requires torchcodec (not in test venv)")
+        from run_embed_filtered import load_raw_input
+
+        sr_orig = 44100
+        duration = 1.0
+        waveform = torch.randn(1, int(sr_orig * duration))
+        wav_path = tmp_path / "high_sr.wav"
+        self._save_wav(wav_path, waveform.numpy(), sr_orig)
+
+        sample = {"file_name": "high_sr.wav"}
+        dataset_info = {"audio_dir": tmp_path}
+
+        result = load_raw_input("audiocaps", sample, dataset_info)
+        # Expected ~16000 samples for 1 second at 16kHz
+        expected_len = int(16000 * duration)
+        assert abs(result.shape[1] - expected_len) < 100  # allow small rounding
+
+    def test_unknown_dataset_raises(self):
+        """Unknown dataset name should raise ValueError."""
+        from run_embed_filtered import load_raw_input
+
+        with pytest.raises(ValueError, match="Unknown dataset"):
+            load_raw_input("imagenet", {}, {})
+
+
+# =========================================================================
 # Test shell script syntax
 # =========================================================================
 

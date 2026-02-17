@@ -8,7 +8,6 @@ and return a filtered waveform of the same shape.
 import logging
 import math
 
-import numpy as np
 import torch
 
 logger = logging.getLogger(__name__)
